@@ -10,10 +10,12 @@ import {
   isApplyFillRequest,
   isCaptureSchemaRequest,
   isDetectFormRequest,
+  isFetchAppointmentsRequest,
   isUndoFillRequest,
   type ApplyFillResponse,
   type CaptureSchemaResponse,
   type DetectFormResponse,
+  type FetchAppointmentsResponse,
   type FillProgressMessage,
   type UndoFillResponse,
 } from '../src/messages';
@@ -93,6 +95,38 @@ export default defineContentScript({
           sendResponse(response);
         }
         return undefined;
+      }
+
+      if (isFetchAppointmentsRequest(message)) {
+        // The calendar lives in the page's own JS world; ask the bridge (appointments-bridge.content.ts) and relay its answer.
+        const requestId = crypto.randomUUID();
+        const finish = (r: FetchAppointmentsResponse) => {
+          document.removeEventListener('chartfill:appointments-response', onResponse);
+          clearTimeout(timer);
+          sendResponse(r);
+        };
+        const onResponse = (event: Event) => {
+          try {
+            const payload = JSON.parse(String((event as CustomEvent<unknown>).detail)) as { requestId: string } & FetchAppointmentsResponse;
+            if (payload.requestId !== requestId) return;
+            finish(payload.ok
+              ? { ok: true, appointments: payload.appointments, incompleteWeeks: payload.incompleteWeeks, lookupFailures: payload.lookupFailures }
+              : { ok: false, error: payload.error });
+          } catch {
+            // Not our reply.
+          }
+        };
+        const timer = setTimeout(
+          () => finish({ ok: false, error: 'The calendar did not answer. Open Appointments > Calendar and reload the page.' }),
+          10 * 60_000,
+        );
+        document.addEventListener('chartfill:appointments-response', onResponse);
+        document.dispatchEvent(
+          new CustomEvent('chartfill:appointments-request', {
+            detail: JSON.stringify({ requestId, from: message.from, to: message.to }),
+          }),
+        );
+        return true;
       }
 
       if (isApplyFillRequest(message)) {

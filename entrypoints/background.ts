@@ -1,9 +1,15 @@
 import { fetchValues, testConnection, type FetchDeps } from '../src/api/fetchValues';
+import { sendAppointments, signIn, testAppointmentsConnection, TOKEN_KEY, type SendDeps } from '../src/api/sendAppointments';
 import { loadSettings } from '../src/settings/settingsStore';
 import {
   isFetchValuesRequest,
+  isAppointmentsSignInRequest,
+  isSendAppointmentsRequest,
+  isTestAppointmentsConnectionRequest,
   isTestConnectionRequest,
+  type AppointmentsSignInResponse,
   type FetchValuesResponse,
+  type SendAppointmentsResponse,
   type TestConnectionResponse,
 } from '../src/messages';
 
@@ -11,6 +17,15 @@ const deps: FetchDeps = {
   loadSettings,
   hasPermission: (originPattern) => browser.permissions.contains({ origins: [originPattern] }),
   fetch: (input, init) => fetch(input, init),
+};
+
+const sendDeps: SendDeps = {
+  ...deps,
+  getToken: async () => {
+    const stored = await browser.storage.session.get(TOKEN_KEY);
+    return typeof stored[TOKEN_KEY] === 'string' ? stored[TOKEN_KEY] : null;
+  },
+  setToken: (token) => (token ? browser.storage.session.set({ [TOKEN_KEY]: token }) : browser.storage.session.remove(TOKEN_KEY)),
 };
 
 function errorMessage(error: unknown): string {
@@ -47,6 +62,40 @@ export default defineBackground(() => {
       (async (): Promise<TestConnectionResponse> => {
         try {
           return { ok: true, ...(await testConnection(deps)) };
+        } catch (error) {
+          return { ok: false, error: errorMessage(error) };
+        }
+      })().then(sendResponse);
+      return true;
+    }
+
+    if (isSendAppointmentsRequest(message)) {
+      (async (): Promise<SendAppointmentsResponse> => {
+        try {
+          return { ok: true, ...(await sendAppointments(message.export, sendDeps)) };
+        } catch (error) {
+          return { ok: false, error: errorMessage(error) };
+        }
+      })().then(sendResponse);
+      return true;
+    }
+
+    if (isAppointmentsSignInRequest(message)) {
+      (async (): Promise<AppointmentsSignInResponse> => {
+        try {
+          await signIn(message.code, sendDeps);
+          return { ok: true };
+        } catch (error) {
+          return { ok: false, error: errorMessage(error) };
+        }
+      })().then(sendResponse);
+      return true;
+    }
+
+    if (isTestAppointmentsConnectionRequest(message)) {
+      (async (): Promise<SendAppointmentsResponse> => {
+        try {
+          return { ok: true, ...(await testAppointmentsConnection(sendDeps)) };
         } catch (error) {
           return { ok: false, error: errorMessage(error) };
         }

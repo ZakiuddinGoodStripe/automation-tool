@@ -1,6 +1,8 @@
 import type { FieldRequest, FieldResponse } from './capture/types';
 import type { FetchValuesResult } from './api/fetchValues';
 import type { FieldResult } from './capture/applyWrites';
+import type { Appointment, AppointmentExport } from './appointments/appointments';
+import type { SendAppointmentsResult } from './api/sendAppointments';
 
 export interface DetectFormRequest {
   type: 'DETECT_FORM';
@@ -113,6 +115,68 @@ export function isTestConnectionRequest(message: unknown): message is TestConnec
     typeof message === 'object' &&
     message !== null &&
     (message as { type?: unknown }).type === 'TEST_CONNECTION'
+  );
+}
+
+export interface FetchAppointmentsRequest {
+  type: 'FETCH_APPOINTMENTS';
+  /** Local dates, YYYY-MM-DD, inclusive. */
+  from: string;
+  to: string;
+}
+
+export type FetchAppointmentsResponse =
+  | { ok: true; appointments: Appointment[]; incompleteWeeks: string[]; lookupFailures?: number }
+  | { ok: false; error: string };
+
+export function isFetchAppointmentsRequest(message: unknown): message is FetchAppointmentsRequest {
+  return (
+    typeof message === 'object' &&
+    message !== null &&
+    (message as { type?: unknown }).type === 'FETCH_APPOINTMENTS'
+  );
+}
+
+export interface SendAppointmentsRequest {
+  type: 'SEND_APPOINTMENTS';
+  export: AppointmentExport;
+}
+
+export type SendAppointmentsResponse = ({ ok: true } & SendAppointmentsResult) | { ok: false; error: string };
+
+export function isSendAppointmentsRequest(message: unknown): message is SendAppointmentsRequest {
+  return (
+    typeof message === 'object' &&
+    message !== null &&
+    (message as { type?: unknown }).type === 'SEND_APPOINTMENTS'
+  );
+}
+
+export interface AppointmentsSignInRequest {
+  type: 'APPOINTMENTS_SIGN_IN';
+  code: string;
+}
+
+export type AppointmentsSignInResponse = { ok: true } | { ok: false; error: string };
+
+export function isAppointmentsSignInRequest(message: unknown): message is AppointmentsSignInRequest {
+  return (
+    typeof message === 'object' &&
+    message !== null &&
+    (message as { type?: unknown }).type === 'APPOINTMENTS_SIGN_IN' &&
+    typeof (message as { code?: unknown }).code === 'string'
+  );
+}
+
+export interface TestAppointmentsConnectionRequest {
+  type: 'TEST_APPOINTMENTS_CONNECTION';
+}
+
+export function isTestAppointmentsConnectionRequest(message: unknown): message is TestAppointmentsConnectionRequest {
+  return (
+    typeof message === 'object' &&
+    message !== null &&
+    (message as { type?: unknown }).type === 'TEST_APPOINTMENTS_CONNECTION'
   );
 }
 

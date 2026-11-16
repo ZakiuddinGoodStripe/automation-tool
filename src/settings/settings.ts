@@ -9,16 +9,21 @@ export interface Settings {
   apiKey: string;
   /** Show what will be sent and wait for a click before sending. */
   previewBeforeSend: boolean;
+  /** Where exported appointments are sent. A separate service from the hospital system above; empty = not configured. */
+  appointmentsUrl: string;
 }
 
-/** What the side panel may see: never the key itself. */
-export type PublicSettings = Omit<Settings, 'apiKey'> & { hasApiKey: boolean };
+/** What the side panel may see: never the keys themselves. */
+export type PublicSettings = Omit<Settings, 'apiKey'> & {
+  hasApiKey: boolean;
+};
 
 export const DEFAULT_SETTINGS: Settings = {
   mode: 'demo',
   endpointUrl: '',
   apiKey: '',
   previewBeforeSend: true,
+  appointmentsUrl: '',
 };
 
 export function toPublic(settings: Settings): PublicSettings {
@@ -34,6 +39,7 @@ export function normalizeSettings(raw: unknown): Settings {
     endpointUrl: typeof r.endpointUrl === 'string' ? r.endpointUrl : '',
     apiKey: typeof r.apiKey === 'string' ? r.apiKey : '',
     previewBeforeSend: typeof r.previewBeforeSend === 'boolean' ? r.previewBeforeSend : true,
+    appointmentsUrl: typeof r.appointmentsUrl === 'string' ? r.appointmentsUrl : '',
   };
 }
 
@@ -48,9 +54,9 @@ const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
  * carry no credentials in the URL. Returns the match pattern the extension
  * must be granted before it may call that host.
  */
-export function validateEndpoint(input: string): EndpointCheck {
+export function validateEndpoint(input: string, what = 'hospital system'): EndpointCheck {
   const text = input.trim();
-  if (!text) return { ok: false, error: 'Enter the hospital system URL.' };
+  if (!text) return { ok: false, error: `Enter the ${what} URL.` };
   let url: URL;
   try {
     url = new URL(text);

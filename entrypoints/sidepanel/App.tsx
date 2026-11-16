@@ -15,12 +15,14 @@ import { clearEntries, loadEntries, recordEntry } from '@/src/log/activityStore'
 import { DEFAULT_SETTINGS, toPublic, type PublicSettings } from '@/src/settings/settings';
 import { loadSettings } from '@/src/settings/settingsStore';
 import SettingsView from './SettingsView';
+import AppointmentsView from './AppointmentsView';
+import AppointmentsSettings from './AppointmentsSettings';
 import './App.css';
 
 type Phase = 'idle' | 'capturing' | 'preview' | 'sending' | 'filling' | 'done' | 'error';
 type Step = 'capture' | 'preview' | 'send' | 'fill';
 type StepState = 'pending' | 'active' | 'done' | 'failed';
-type Tab = 'fill' | 'activity' | 'settings';
+type Tab = 'fill' | 'appointments' | 'activity' | 'settings';
 
 interface Progress {
   captureId: string;
@@ -277,14 +279,21 @@ function App() {
       </header>
 
       <nav className="tabs" role="tablist">
-        {(['fill', 'activity', 'settings'] as const).map((t) => (
+        {(['fill', 'appointments', 'activity', 'settings'] as const).map((t) => (
           <button key={t} role="tab" aria-selected={tab === t} className={tab === t ? 'on' : ''} onClick={() => setTab(t)}>
-            {t === 'fill' ? 'Fill' : t === 'activity' ? 'Activity' : 'Settings'}
+            {t === 'fill' ? 'Fill' : t === 'appointments' ? 'Appointments' : t === 'activity' ? 'Activity' : 'Settings'}
           </button>
         ))}
       </nav>
 
-      {tab === 'settings' && <SettingsView key={JSON.stringify(settings)} settings={settings} onSaved={setSettings} />}
+      {tab === 'settings' && (
+        <>
+          <SettingsView key={`hospital-${JSON.stringify(settings)}`} settings={settings} onSaved={setSettings} />
+          <AppointmentsSettings key={`appointments-${JSON.stringify(settings)}`} settings={settings} onSaved={setSettings} />
+        </>
+      )}
+
+      {tab === 'appointments' && <AppointmentsView settings={settings} />}
 
       {tab === 'activity' && (
         <ActivityView entries={entries} onClear={() => clearEntries().then(() => setEntries([]))} />

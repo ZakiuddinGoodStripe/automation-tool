@@ -30,6 +30,8 @@ export interface CapturedField {
   driver?: FieldDriver;
   /** Most options a multi-select may hold (e.g. "Select up to 4"). */
   maxSelections?: number;
+  /** Set from the form config: a starting option on a single <select> is a default and may be replaced. */
+  overwriteDefault?: boolean;
 }
 
 export interface CapturedSchema {

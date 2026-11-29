@@ -14,7 +14,7 @@ export type FillStatus =
   | 'notFound'
   /** The value can't be represented in this field (no matching option, ambiguous match, too many selections). */
   | 'invalid'
-  /** Field kind we don't write to (radio, file, ...). */
+  /** Field kind we don't write to (file, password). */
   | 'unsupported'
   /** The field stayed disabled: the field it depends on was not set, so the page never enabled it. */
   | 'notReady';
@@ -223,7 +223,35 @@ export async function applyWrites(
       continue;
     }
 
-    if (tag === 'input' && ['radio', 'file', 'password'].includes((el as HTMLInputElement).type)) {
+    if (tag === 'input' && (el as HTMLInputElement).type === 'radio') {
+      // The selector names one radio of a group; the value picks which one of the group is wanted. A group can carry
+      // a default, so a different checked radio is replaced (and shown in the review list), not kept.
+      const first = el as HTMLInputElement;
+      const group = Array.from(doc.querySelectorAll<HTMLInputElement>('input[type="radio"]')).filter((r) => r.name === first.name);
+      const want = toText(value).trim().toLowerCase();
+      const hits = group.filter((r) => r.value.toLowerCase() === want);
+      if (hits.length !== 1) {
+        record({ ...base, status: 'invalid', value: toText(value) });
+        continue;
+      }
+      const target = hits[0]!;
+      if (target.checked) {
+        record({ ...base, status: 'unchanged', value: target.value });
+        continue;
+      }
+      entry.previousValue = group.find((r) => r.checked)?.value ?? '';
+      // Pages bound with Knockout update their model on click, not on change; a click does both.
+      target.click();
+      if (target.checked) {
+        undo.push(entry);
+        record({ ...base, status: 'filled', value: target.value });
+      } else {
+        record({ ...base, status: 'invalid', value: toText(value) });
+      }
+      continue;
+    }
+
+    if (tag === 'input' && ['file', 'password'].includes((el as HTMLInputElement).type)) {
       record({ ...base, status: 'unsupported' });
       continue;
     }
@@ -308,7 +336,7 @@ export async function applyWrites(
         record({ ...base, status: 'unchanged', value: option.text.trim() });
         continue;
       }
-      if (!isPlaceholder(current)) {
+      if (!isPlaceholder(current) && !field.overwriteDefault) {
         record({ ...base, status: 'kept', value: current?.text.trim() ?? '' });
         continue;
       }
@@ -352,6 +380,15 @@ export function undoWrites(
     if (tag === 'input' && (el as HTMLInputElement).type === 'checkbox') {
       const box = el as HTMLInputElement;
       if (box.checked !== entry.previousChecked) box.click();
+    } else if (tag === 'input' && (el as HTMLInputElement).type === 'radio') {
+      const first = el as HTMLInputElement;
+      const group = Array.from(doc.querySelectorAll<HTMLInputElement>('input[type="radio"]')).filter((r) => r.name === first.name);
+      const before = group.find((r) => r.value === entry.previousValue);
+      if (before) before.click();
+      else {
+        for (const r of group) r.checked = false;
+        notify(first);
+      }
     } else if (tag === 'select' && entry.previousSelected) {
       for (const o of Array.from((el as HTMLSelectElement).options)) o.selected = entry.previousSelected.includes(o.value);
       notify(el);

@@ -6,9 +6,7 @@ import { bindSpecs } from '../capture/bindFields';
 import { buildRequest } from '../capture/buildRequest';
 import { planWriteBack } from '../capture/planWriteBack';
 import { applyWrites } from '../capture/applyWrites';
-import { fetchValues, type FetchDeps } from '../api/fetchValues';
-import { DEFAULT_SETTINGS } from '../settings/settings';
-import type { CapturedSchema } from '../capture/types';
+import type { CapturedSchema, FieldRequest, FieldResponse } from '../capture/types';
 import { installSearchSelect, searchSelectHtml, type CatalogEntry } from '../test/fakeSearchSelect';
 
 const LETTERS = ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J', 'K', 'L'];
@@ -57,14 +55,45 @@ const page = `
     .join('')}
 `;
 
-// Demo mode never touches the network or the browser APIs.
-const demoDeps: FetchDeps = {
-  loadSettings: async () => DEFAULT_SETTINGS,
-  hasPermission: async () => false,
-  fetch: (() => {
-    throw new Error('demo mode must not call the network');
-  }) as unknown as typeof fetch,
+/**
+ * Sample values for the exam form, keyed by the same keys as examForm.config.ts.
+ * Codes are what a data source would send (plain CPT and modifier codes);
+ * the extension resolves them to the page's own options. `diabeticRetinopathy`,
+ * `pcpForm` and the PQRS row are deliberately absent so the test covers the
+ * "no data" path.
+ */
+const DEMO_EXAM_VALUES: Record<string, string | boolean | string[]> = {
+  provider: 'Dr. Priya Bhuta',
+  'diagnosis.A': 'H40.1131',
+  'diagnosis.B': 'E11.9',
+  'exam.cpt': '92004',
+  'exam.diagnoses': ['A', 'B'],
+  'exam.modifiers': ['25'],
+  'fitting.cpt': '92310',
+  'procedure.cpt': '92134',
+  'procedure.diagnoses': ['A'],
+  'procedure.modifiers': ['RT'],
+  dilationPerformed: 'Yes',
+  preDiabetes: false,
+  diabetes: true,
+  highCholesterol: true,
+  hypertension: true,
+  abnormalPupil: false,
+  arcus: false,
+  armd: false,
+  cataract: true,
+  glaucoma: true,
 };
+
+function demoValues(request: FieldRequest): { response: FieldResponse } {
+  const values: FieldResponse['values'] = {};
+  for (const key of request.keys) {
+    const value = DEMO_EXAM_VALUES[key];
+    values[key] = value === undefined ? null : typeof value === 'boolean' ? (value ? 'Yes' : 'No') : value;
+  }
+  return { response: { captureId: request.captureId, values } };
+}
+
 
 const emptySchema: CapturedSchema = { formType: 'examForm', url: '', capturedAt: '', fields: [], skipped: 0 };
 
@@ -146,7 +175,7 @@ describe('exam form config against the real page structure', () => {
     const { doc, model } = setup(format);
     const { bound } = bindSpecs(doc, emptySchema, examFormConfig.fields);
     const request = buildRequest('cap-1', 'examForm', {}, bound.keys());
-    const { response } = await fetchValues(request, demoDeps);
+    const { response } = demoValues(request);
     const plan = planWriteBack(request, bound, response);
 
     const refreshed: string[] = [];

@@ -1,7 +1,8 @@
 import { useState } from 'react';
 import type { FetchAppointmentsResponse, SendAppointmentsResponse } from '@/src/messages';
 import { buildExport, toDateKey, type AppointmentExport } from '@/src/appointments/appointments';
-import type { PublicSettings } from '@/src/settings/settings';
+import type { Settings } from '@/src/settings/settings';
+import { Chip } from './ui';
 
 function addDays(d: Date, days: number): Date {
   return new Date(d.getFullYear(), d.getMonth(), d.getDate() + days);
@@ -15,7 +16,7 @@ async function getActiveTabId(): Promise<number> {
 
 function friendly(err: unknown): string {
   if (err instanceof Error && /Receiving end/i.test(err.message)) {
-    return 'Open Appointments > Calendar in Eyefinity and reload the page, then try again.';
+    return 'Eyefinity needs a reload. Open Appointments > Calendar, press F5, then try again.';
   }
   return err instanceof Error ? err.message : String(err);
 }
@@ -30,7 +31,7 @@ function hostOf(url: string): string {
 
 type SendState = { kind: 'idle' } | { kind: 'sending' } | { kind: 'sent'; text: string } | { kind: 'failed'; text: string };
 
-function AppointmentsView({ settings }: { settings: PublicSettings }) {
+function AppointmentsView({ settings }: { settings: Settings }) {
   const today = new Date();
   const [from, setFrom] = useState(toDateKey(today));
   const [to, setTo] = useState(toDateKey(addDays(today, 6)));
@@ -159,10 +160,10 @@ function AppointmentsView({ settings }: { settings: PublicSettings }) {
       {result && (
         <>
           <div className="summary">
-            <span className="chip ok">{appointments.length} appointments</span>
-            <span className="chip none">
+            <Chip kind="good" icon="check-circle">{appointments.length} appointments</Chip>
+            <Chip kind="grey" icon="calendar">
               {result.payload.from} to {result.payload.to}
-            </span>
+            </Chip>
           </div>
 
           {result.incompleteWeeks.length > 0 && (
@@ -227,7 +228,7 @@ function AppointmentsView({ settings }: { settings: PublicSettings }) {
                 </button>
               </>
             ) : (
-              <p className="note">To send these to an external service, add its URL and sign in under Settings &gt; Appointments service.</p>
+              <p className="note">To send these to an external service, add the server address and sign in under Settings.</p>
             )}
             {sendState.kind === 'sent' && <div className="msg ok">{sendState.text}</div>}
             {sendState.kind === 'failed' && <div className="msg bad">{sendState.text}</div>}

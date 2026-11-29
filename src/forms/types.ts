@@ -9,6 +9,11 @@ export interface FormMatch {
    * when the route already uniquely identifies the form.
    */
   domSignature?: string;
+  /**
+   * Optional CSS selector that must match an element that is actually shown. Use this when two forms live in the
+   * same dialog and both stay in the DOM, so presence alone cannot tell which one the operator is looking at.
+   */
+  visibleSignature?: string;
 }
 
 /**
@@ -29,6 +34,11 @@ export interface FieldSpec {
   driver?: FieldDriver;
   /** Most options a multi-select may hold. */
   maxSelections?: number;
+  /**
+   * A single <select> that starts on a real option (no "Select" placeholder), so its starting value is a default,
+   * not something the operator chose. The requested option replaces it. Never set this for a field an operator picks.
+   */
+  overwriteDefault?: boolean;
 }
 
 export interface FormConfig {

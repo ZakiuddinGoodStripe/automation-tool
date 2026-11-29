@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { DEFAULT_SETTINGS, normalizeSettings, toPublic, validateEndpoint } from './settings';
+import { DEFAULT_SETTINGS, normalizeSettings, validateEndpoint } from './settings';
 
 describe('validateEndpoint', () => {
   it('accepts https and returns the permission pattern for the host, without port or path', () => {
@@ -27,16 +27,9 @@ describe('validateEndpoint', () => {
 });
 
 describe('settings', () => {
-  it('never exposes the key to the UI', () => {
-    const pub = toPublic({ ...DEFAULT_SETTINGS, apiKey: 'secret' });
-    expect(pub).not.toHaveProperty('apiKey');
-    expect(pub.hasApiKey).toBe(true);
-    expect(toPublic(DEFAULT_SETTINGS).hasApiKey).toBe(false);
-  });
-
-  it('survives garbage in storage and defaults to safe demo mode', () => {
+  it('survives garbage in storage and drops what older versions kept', () => {
     expect(normalizeSettings(undefined)).toEqual(DEFAULT_SETTINGS);
-    expect(normalizeSettings({ mode: 'weird', endpointUrl: 5, apiKey: null, previewBeforeSend: 'yes' })).toEqual(DEFAULT_SETTINGS);
-    expect(normalizeSettings({ mode: 'live', previewBeforeSend: false }).previewBeforeSend).toBe(false);
+    expect(normalizeSettings({ appointmentsUrl: 5 })).toEqual(DEFAULT_SETTINGS);
+    expect(normalizeSettings({ appointmentsUrl: 'https://a.example/x', mode: 'live', apiKey: 'secret' })).toEqual({ appointmentsUrl: 'https://a.example/x' });
   });
 });

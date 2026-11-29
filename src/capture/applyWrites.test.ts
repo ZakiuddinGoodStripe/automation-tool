@@ -100,7 +100,7 @@ describe('applyWrites', () => {
     expect(undo).toEqual([]);
   });
 
-  it('reports unchanged, invalid, unsupported and notFound without writing', async () => {
+  it('reports unchanged, invalid and notFound without writing (a radio value no radio carries is invalid)', async () => {
     const doc = docFromHtml(html);
     const { results } = await applyWrites(doc, [
       write('filled', '#filled', 'Existing'),
@@ -109,7 +109,7 @@ describe('applyWrites', () => {
       write('gone', '#gone', 'x'),
       write('badbox', '#box', 'perhaps'),
     ]);
-    expect(results.map((r) => r.status)).toEqual(['unchanged', 'invalid', 'unsupported', 'notFound', 'invalid']);
+    expect(results.map((r) => r.status)).toEqual(['unchanged', 'invalid', 'invalid', 'notFound', 'invalid']);
   });
 
   it('undoes only what was written, all or by key', async () => {

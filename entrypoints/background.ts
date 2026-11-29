@@ -1,16 +1,25 @@
-import { fetchValues, testConnection, type FetchDeps } from '../src/api/fetchValues';
-import { sendAppointments, signIn, testAppointmentsConnection, TOKEN_KEY, type SendDeps } from '../src/api/sendAppointments';
+import { sendAppointments, signIn, testAppointmentsConnection, TOKEN_KEY, type FetchDeps, type SendDeps } from '../src/api/sendAppointments';
+import { listPendingRequests, markRequestCancelled, markRequestScheduled } from '../src/api/pendingRequests';
 import { loadSettings } from '../src/settings/settingsStore';
 import {
-  isFetchValuesRequest,
+  isMarkRequestCancelledRequest,
+  isReadEhrDayRequest,
+  type MarkRequestCancelledResponse,
+  type ReadDayResponse,
+  type ReadEhrDayResponse,
+  isFetchPendingRequestsRequest,
+  isMarkRequestScheduledRequest,
+  isEhrStatusRequest,
+  isSearchEhrPatientsRequest,
   isAppointmentsSignInRequest,
   isSendAppointmentsRequest,
   isTestAppointmentsConnectionRequest,
-  isTestConnectionRequest,
   type AppointmentsSignInResponse,
-  type FetchValuesResponse,
+  type FetchPendingRequestsResponse,
+  type MarkRequestScheduledResponse,
+  type EhrStatusResponse,
+  type SearchEhrPatientsResponse,
   type SendAppointmentsResponse,
-  type TestConnectionResponse,
 } from '../src/messages';
 
 const deps: FetchDeps = {
@@ -32,10 +41,10 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-// This is the only place that holds the API key and the only place that calls the hospital system.
+// The only place that holds the sign-in token and calls the server.
 export default defineBackground(() => {
   // Content scripts run inside the EHR page and can read storage.local by default.
-  // Restrict it to extension pages so the API key is out of the page's reach.
+  // Restrict it to extension pages so what the panel keeps there is out of the page's reach.
   (browser.storage.local as unknown as { setAccessLevel?(o: { accessLevel: string }): Promise<void> })
     .setAccessLevel?.({ accessLevel: 'TRUSTED_CONTEXTS' })
     .catch(() => undefined);
@@ -46,24 +55,41 @@ export default defineBackground(() => {
     .sidePanel?.setPanelBehavior({ openPanelOnActionClick: true })
     .catch(() => undefined);
 
+  // The keyboard shortcut (manifest "commands") runs the next step in the side panel, so the operator's hands stay on Eyefinity.
+  (browser as unknown as { commands?: { onCommand: { addListener(f: (c: string) => void): void } } }).commands?.onCommand.addListener((command) => {
+    if (command === 'next-step') browser.runtime.sendMessage({ type: 'SHORTCUT_NEXT' }).catch(() => undefined); // no panel open: nothing to do
+  });
+
   browser.runtime.onMessage.addListener((message, _sender, sendResponse) => {
-    if (isFetchValuesRequest(message)) {
-      (async (): Promise<FetchValuesResponse> => {
+    if (isMarkRequestCancelledRequest(message)) {
+      (async (): Promise<MarkRequestCancelledResponse> => {
         try {
-          return { ok: true, result: await fetchValues(message.request, deps) };
+          await markRequestCancelled(message.id, sendDeps);
+          return { ok: true };
         } catch (error) {
           return { ok: false, error: errorMessage(error) };
         }
       })().then(sendResponse);
-      return true; // keep the message channel open for the async response
+      return true;
     }
 
-    if (isTestConnectionRequest(message)) {
-      (async (): Promise<TestConnectionResponse> => {
+    if (isReadEhrDayRequest(message)) {
+      // From the web app: a provider's day for the booking clash check. Read-only, and never changes the operator's view:
+      // a calendar showing another provider (or an open dialog) is reported, not switched.
+      (async (): Promise<ReadEhrDayResponse> => {
         try {
-          return { ok: true, ...(await testConnection(deps)) };
-        } catch (error) {
-          return { ok: false, error: errorMessage(error) };
+          const tabs = await browser.tabs.query({ url: 'https://pm.eyefinity.com/*' });
+          const tab = tabs.find((t) => t.active) ?? tabs[0];
+          if (!tab?.id) return { ok: false, error: 'Eyefinity is not open in this browser.' };
+          const day = (await browser.tabs.sendMessage(tab.id, { type: 'READ_DAY', date: message.date, provider: message.provider, switchProvider: false })) as ReadDayResponse | undefined;
+          if (!day) return { ok: false, error: 'Reload the Eyefinity page (F5) so the extension can update it.' };
+          if (!day.ok) return { ok: false, error: /^The calendar is showing/.test(day.error) ? `Eyefinity's calendar is showing another provider, not ${message.provider}.` : day.error };
+          return {
+            ok: true,
+            visits: day.appointments.map((a) => ({ startTime: a.startTime, endTime: a.endTime, type: a.appointmentType, patient: `${a.firstName} ${a.lastName}`.trim() })),
+          };
+        } catch {
+          return { ok: false, error: 'Eyefinity did not answer.' };
         }
       })().then(sendResponse);
       return true;
@@ -98,6 +124,46 @@ export default defineBackground(() => {
           return { ok: true, ...(await testAppointmentsConnection(sendDeps)) };
         } catch (error) {
           return { ok: false, error: errorMessage(error) };
+        }
+      })().then(sendResponse);
+      return true;
+    }
+
+    if (isFetchPendingRequestsRequest(message)) {
+      (async (): Promise<FetchPendingRequestsResponse> => {
+        try {
+          return { ok: true, requests: await listPendingRequests(sendDeps) };
+        } catch (error) {
+          return { ok: false, error: errorMessage(error) };
+        }
+      })().then(sendResponse);
+      return true;
+    }
+
+    if (isMarkRequestScheduledRequest(message)) {
+      (async (): Promise<MarkRequestScheduledResponse> => {
+        try {
+          await markRequestScheduled(message.id, message.externalAppointmentId, sendDeps);
+          return { ok: true };
+        } catch (error) {
+          return { ok: false, error: errorMessage(error) };
+        }
+      })().then(sendResponse);
+      return true;
+    }
+
+    if (isSearchEhrPatientsRequest(message) || isEhrStatusRequest(message)) {
+      // From the web app's page (webapp-bridge.content.ts). The EHR is read through the operator's own open Eyefinity tab.
+      (async (): Promise<SearchEhrPatientsResponse | EhrStatusResponse> => {
+        try {
+          const tabs = await browser.tabs.query({ url: 'https://pm.eyefinity.com/*' });
+          const tab = tabs.find((t) => t.active) ?? tabs[0];
+          if (!tab?.id) return { ok: false, error: 'Open Eyefinity in this browser and sign in, then search again.' };
+          const answer = (await browser.tabs.sendMessage(tab.id, message)) as SearchEhrPatientsResponse | EhrStatusResponse | undefined;
+          // No answer at all: the open Eyefinity tab still runs an older copy of the extension (it was reloaded after the tab opened).
+          return answer ?? { ok: false, error: 'Reload the Eyefinity page (F5) so the extension can update it.' };
+        } catch {
+          return { ok: false, error: 'Eyefinity did not answer. Reload the Eyefinity page and try again.' };
         }
       })().then(sendResponse);
       return true;

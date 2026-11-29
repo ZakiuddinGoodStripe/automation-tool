@@ -63,6 +63,7 @@ function fieldFromElement(spec: FieldSpec, el: Element): CapturedField {
     currentValue: (el as HTMLInputElement).value ?? '',
     driver: spec.driver,
     maxSelections: spec.maxSelections,
+    overwriteDefault: spec.overwriteDefault,
   };
   if (tag === 'input') field.inputType = (el as HTMLInputElement).type;
   return field;

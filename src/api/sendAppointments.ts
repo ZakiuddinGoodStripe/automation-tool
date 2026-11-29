@@ -1,6 +1,15 @@
 import type { Appointment, AppointmentExport } from '../appointments/appointments';
-import { validateEndpoint } from '../settings/settings';
-import type { FetchDeps } from './fetchValues';
+import { validateEndpoint, type Settings } from '../settings/settings';
+
+/** Everything that touches the browser or network, injected so this module is testable. */
+export interface FetchDeps {
+  loadSettings(): Promise<Settings>;
+  /** Whether the extension has been granted access to the host behind this match pattern. */
+  hasPermission(originPattern: string): Promise<boolean>;
+  fetch: typeof fetch;
+  /** Give up on the server after this long. Default 30 s. */
+  timeoutMs?: number;
+}
 
 /** Carries a message that is safe and useful to show the operator. Never contains request or response data. */
 export class SendAppointmentsError extends Error {}
@@ -133,7 +142,7 @@ async function prepareBase(deps: FetchDeps): Promise<string> {
   return new URL(endpoint.url).origin;
 }
 
-async function prepare(deps: SendDeps): Promise<Target> {
+export async function prepare(deps: SendDeps): Promise<Target> {
   const base = await prepareBase(deps);
   const token = await deps.getToken();
   if (!token) throw new SendAppointmentsError('Sign in to the appointments service in Settings first.');
@@ -141,7 +150,7 @@ async function prepare(deps: SendDeps): Promise<Target> {
 }
 
 /** One call with timeout, bearer token, no cookies, no redirects. Network problems become operator-safe errors. */
-async function call(
+export async function call(
   target: { base: string; token?: string },
   path: string,
   deps: FetchDeps,
@@ -177,7 +186,7 @@ async function call(
 }
 
 /** A 401 means the token is expired or revoked: forget it so the operator signs in again. */
-async function rejectToken(res: Response, deps: SendDeps): Promise<void> {
+export async function rejectToken(res: Response, deps: SendDeps): Promise<void> {
   if (res.status === 401) {
     await deps.setToken(null);
     throw new SendAppointmentsError('Your appointments sign-in has ended. Sign in again in Settings.');

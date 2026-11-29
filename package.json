@@ -1,6 +1,6 @@
 {
   "name": "automation-extension",
-  "description": "Browser extension that reads EHR form structures and fills them from a third-party API (not connected yet).",
+  "description": "ChartFill: carries the front desk's bookings into Eyefinity and sends the Eyefinity calendar to the server.",
   "private": true,
   "version": "0.0.0",
   "type": "module",
@@ -14,7 +14,7 @@
     "compile": "tsc --noEmit",
     "test": "vitest run",
     "postinstall": "wxt prepare",
-    "mock-api": "node scripts/mock-hospital.mjs"
+    "mock-requests": "node scripts/mock-requests.mjs"
   },
   "dependencies": {
     "react": "^19.2.4",

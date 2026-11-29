@@ -5,11 +5,18 @@ export default defineConfig({
   modules: ['@wxt-dev/module-react'],
   manifest: {
     name: 'ChartFill',
-    // storage: local settings and activity log. sidePanel: the review panel that stays open beside the EHR.
+    // storage: settings, booking progress and the sign-in token. sidePanel: the panel that stays open beside Eyefinity.
     permissions: ['storage', 'sidePanel'],
-    // The hospital system's host is unknown until it is configured, so access is requested at runtime for
+    // The server's host is unknown until it is configured, so access is requested at runtime for
     // that one host when the operator saves it in Settings, never granted up front.
+    // Fixed, never configurable: lets the background find the open Eyefinity tab to search through (web app patient lookup).
+    host_permissions: ['https://pm.eyefinity.com/*'],
     optional_host_permissions: ['https://*/*', 'http://localhost/*', 'http://127.0.0.1/*'],
     action: { default_title: 'Open ChartFill' },
+    // Runs the Eyefinity tasks tab's next step without reaching for the side panel. Chrome lets the operator change the keys
+    // at chrome://extensions/shortcuts.
+    commands: {
+      'next-step': { suggested_key: { default: 'Alt+Shift+N' }, description: 'ChartFill: next step on the current visit' },
+    },
   },
 });

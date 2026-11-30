@@ -33,6 +33,7 @@ import type { Settings } from '@/src/settings/settings';
 import { FieldReport } from './ResultRow';
 import { showEyefinity, type Connection } from './connection';
 import { Chip, Icon, Keys } from './ui';
+import { setFilling, useSyncing } from './syncGate';
 
 async function getActiveTabId(): Promise<number> {
   const [tab] = await browser.tabs.query({ active: true, currentWindow: true });
@@ -66,6 +67,8 @@ async function loadStages(): Promise<Record<string, Stage>> {
   return Object.fromEntries(Object.entries(stored ?? {}).filter(([, s]) => s.at > cutoff));
 }
 
+// Names arrive in capitals from the EHR; show them as names.
+const titleCase = (n: string) => n.toLowerCase().replace(/(^|[\s'-])(\p{L})/gu, (_, a, b) => a + b.toUpperCase());
 const kindOf = (r: PendingRequest) => r.status ?? 'approved';
 const today = () => {
   const d = new Date();
@@ -74,6 +77,17 @@ const today = () => {
 const dayLabel = (ymd: string) => {
   const [y, m, d] = ymd.split('-').map(Number) as [number, number, number];
   return new Date(y, m - 1, d).toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' });
+};
+const addDays = (ymd: string, n: number) => {
+  const [y, m, d] = ymd.split('-').map(Number) as [number, number, number];
+  const t = new Date(y, m - 1, d + n);
+  return `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, '0')}-${String(t.getDate()).padStart(2, '0')}`;
+};
+const dayHeading = (ymd: string) => {
+  if (ymd === today()) return `Today, ${dayLabel(ymd)}`;
+  if (ymd === addDays(today(), 1)) return `Tomorrow, ${dayLabel(ymd)}`;
+  if (ymd === addDays(today(), -1)) return `Yesterday, ${dayLabel(ymd)}`;
+  return dayLabel(ymd);
 };
 const slotText = (s: { date: string; startTime: string; provider: string }) => `${dayLabel(s.date)} ${toEhrTime(s.startTime)} (${s.provider})`;
 
@@ -140,6 +154,8 @@ function PendingView({ settings, conn, onCount, onSettings }: { settings: Settin
   // What the running press is doing right now, shown on its card instead of a bare "Working…".
   const [busyStep, setBusyStep] = useState('');
   const [currentId, setCurrentId] = useState<string | null>(null);
+  const syncing = useSyncing(); // the calendar is being read for the server: wait a moment before touching it
+  const [pickedDay, setPickedDay] = useState<string | null>(null); // the day the desk chose; else the default
   const [notes, setNotes] = useState<Record<string, Note>>({});
   const [reports, setReports] = useState<Record<string, FillReport>>({});
   const [stages, setStages] = useState<Record<string, Stage>>({});
@@ -176,9 +192,23 @@ function PendingView({ settings, conn, onCount, onSettings }: { settings: Settin
     }
   }, [allSet, firstRunDone]);
 
+  // The auto-sync waits while a step is running.
   useEffect(() => {
-    if (requests) onCount(requests.length);
-  }, [requests, onCount]);
+    setFilling(busyId !== null);
+    return () => setFilling(false);
+  }, [busyId]);
+
+  // The shortcut acts on the highlighted visit, so it must be one on the day shown.
+  useEffect(() => {
+    const day = pickedDay ?? today();
+    const onDay = requests?.filter((r) => r.appointment.date === day) ?? [];
+    if (!onDay.some((r) => r.id === currentId)) setCurrentId(onDay[0]?.id ?? null); // none on this day: the shortcut has no target
+  }, [requests, pickedDay, currentId]);
+
+  // The count on the tab is the day shown, so it matches the list.
+  useEffect(() => {
+    if (requests) onCount(requests.filter((r) => r.appointment.date === (pickedDay ?? today())).length);
+  }, [requests, pickedDay, onCount]);
 
   async function setStage(id: string, stage: Stage | null) {
     const next = { ...stagesRef.current };
@@ -506,7 +536,7 @@ function PendingView({ settings, conn, onCount, onSettings }: { settings: Settin
   const runRef = useRef<() => void>(() => undefined);
   runRef.current = () => {
     const r = requests?.find((x) => x.id === currentId);
-    if (r && !busyId) void run(r);
+    if (r && !busyId && !syncing) void run(r);
   };
   useEffect(() => {
     const onMessage = (m: unknown) => {
@@ -537,20 +567,28 @@ function PendingView({ settings, conn, onCount, onSettings }: { settings: Settin
     );
   }
 
-  const count = (k: string) => requests?.filter((r) => kindOf(r) === k).length ?? 0;
-  const days = [...new Set(requests?.map((r) => r.appointment.date) ?? [])];
+  const day = pickedDay ?? today(); // one day at a time: today until the desk uses the arrows
+  const dayRequests = requests?.filter((r) => r.appointment.date === day) ?? [];
+  const elsewhere = (requests?.length ?? 0) - dayRequests.length;
+  function chooseDay(d: string) {
+    setPickedDay(d);
+    // The shortcut acts on the highlighted visit, so it moves to the first one of the chosen day.
+    setCurrentId(requests?.find((r) => r.appointment.date === d)?.id ?? null);
+  }
 
   return (
     <section className="pending-day" aria-label="Appointments waiting for Eyefinity">
       {requests && requests.length > 0 && (
         <div className="pending-top">
-          <span className="hint num">
-            {count('approved')} to create{count('move_in_ehr') ? ` · ${count('move_in_ehr')} to move` : ''}
-            {count('cancel_in_ehr') ? ` · ${count('cancel_in_ehr')} to cancel` : ''}
+          <div className="daynav" role="group" aria-label="Choose day">
+            <button type="button" aria-label="Previous day" onClick={() => chooseDay(addDays(day, -1))}><Icon name="left" size={16} /></button>
+            <button type="button" aria-label="Next day" onClick={() => chooseDay(addDays(day, 1))}><Icon name="chevron" size={16} /></button>
+            <h2 className="daylabel" aria-live="polite">{dayHeading(day)}</h2>
+          </div>
+          <span className="top-actions">
+            {day !== today() && <button type="button" onClick={() => chooseDay(today())}>Today</button>}
+            <button onClick={() => void load()} disabled={loading}>{loading ? 'Refreshing…' : 'Refresh'}</button>
           </span>
-          <button onClick={() => void load()} disabled={loading}>
-            {loading ? 'Refreshing…' : 'Refresh'}
-          </button>
         </div>
       )}
       {pageProblems.length > 0 && (
@@ -583,14 +621,12 @@ function PendingView({ settings, conn, onCount, onSettings }: { settings: Settin
           <button onClick={() => void load()} disabled={loading}>{loading ? 'Refreshing…' : 'Refresh'}</button>
         </div>
       )}
-      {days.map((day) => (
-        <div key={day} className="pending-day">
-          <h2 className="daylabel">
-            {day === today() ? `Today, ${dayLabel(day)}` : dayLabel(day)}
-            {day < today() && <Chip kind="warn" icon="alert">Past day</Chip>}
-          </h2>
-          {requests!
-            .filter((r) => r.appointment.date === day)
+      {requests && requests.length > 0 && dayRequests.length === 0 && (
+        <p className="hint">Nothing for this day.{elsewhere > 0 ? ` ${elsewhere} on other days. Use the arrows.` : ''}</p>
+      )}
+      {dayRequests.length > 0 && (
+        <div className="pending-day">
+          {dayRequests
             .map((r) => {
               const report = reports[r.id];
               const note = notes[r.id];
@@ -607,15 +643,15 @@ function PendingView({ settings, conn, onCount, onSettings }: { settings: Settin
                     {kind === 'move_in_ehr' && <Chip kind="warn" icon="alert">Move in Eyefinity</Chip>}
                     {kind === 'cancel_in_ehr' && <Chip kind="warn" icon="alert">Cancel in Eyefinity</Chip>}
                   </div>
-                  <div className="name">{r.patient.firstName} {r.patient.lastName}</div>
+                  <div className="name">{titleCase(`${r.patient.firstName} ${r.patient.lastName}`)}</div>
                   <div className="what">{r.appointment.type} · {r.appointment.provider}</div>
-                  {kind === 'approved' && <Progress stage={stage} />}
+                  {kind === 'approved' && stage && <Progress stage={stage} />}
                   {kind === 'move_in_ehr' && r.previousAppointment && (
                     <div className="hint">Still at {slotText(r.previousAppointment)} in Eyefinity. Move it, save, then confirm.</div>
                   )}
                   {kind === 'cancel_in_ehr' && <div className="hint">Cancelled by the desk. Cancel it in Eyefinity, then confirm.</div>}
                   <div className="row">
-                    <button className="primary" disabled={busyId !== null} onClick={() => void run(r)}>{nextLabel(r, stage)}</button>
+                    <button className="primary" disabled={busyId !== null || syncing} onClick={() => void run(r)}>{syncing ? 'Syncing the calendar…' : nextLabel(r, stage)}</button>
                     {note?.kind === 'refill' && (
                       <button disabled={busyId !== null} onClick={() => void setStage(r.id, null).then(() => fill(r))}>
                         Fill again
@@ -640,7 +676,7 @@ function PendingView({ settings, conn, onCount, onSettings }: { settings: Settin
               );
             })}
         </div>
-      ))}
+      )}
     </section>
   );
 }

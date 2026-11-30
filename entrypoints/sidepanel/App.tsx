@@ -6,6 +6,7 @@ import PendingView from './PendingView';
 import { BrandMark } from './BrandMark';
 import AppointmentsSettings from './AppointmentsSettings';
 import { showEyefinity, useConnection, type Connection } from './connection';
+import { useAutoSync, type SyncStatus } from './useAutoSync';
 import { Icon } from './ui';
 import './App.css';
 
@@ -20,6 +21,7 @@ function App() {
   const [pendingCount, setPendingCount] = useState<number | null>(null);
   const [settings, setSettings] = useState<Settings>(DEFAULT_SETTINGS);
   const conn = useConnection(settings);
+  const sync = useAutoSync(conn, settings);
 
   useEffect(() => {
     loadSettings().then((s) => setSettings(s)).catch(() => undefined);
@@ -31,7 +33,7 @@ function App() {
         <BrandMark size={28} title="Dr. Priya" />
         <div>
           <h1>ChartFill</h1>
-          <ConnectionLine conn={conn} onSettings={() => setTab('settings')} />
+          <ConnectionLine conn={conn} sync={sync} onSettings={() => setTab('settings')} />
         </div>
       </header>
 
@@ -68,7 +70,7 @@ function App() {
 }
 
 /** One line under the name: all is well, or the first thing missing and the button that fixes it. */
-function ConnectionLine({ conn, onSettings }: { conn: Connection; onSettings: () => void }) {
+function ConnectionLine({ conn, sync, onSettings }: { conn: Connection; sync: SyncStatus; onSettings: () => void }) {
   const problem: { text: string; fix: string; act: () => void } | null = !conn.server
     ? { text: 'No server set', fix: 'Set up', act: onSettings }
     : !conn.signedIn
@@ -87,7 +89,11 @@ function ConnectionLine({ conn, onSettings }: { conn: Connection; onSettings: ()
           <button onClick={problem.act}>{problem.fix}</button>
         </>
       ) : (
-        <span className="state good"><Icon name="check-circle" size={15} />Eyefinity connected · Signed in</span>
+        <>
+          <span className="state good"><Icon name="check-circle" size={15} />Eyefinity connected · Signed in</span>
+          {sync.kind === 'ok' && <span className="sync">Calendar synced {new Date(sync.at).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })}</span>}
+          {sync.kind === 'failed' && <span className="state warn" title={sync.text}><Icon name="alert" size={15} />Calendar not synced</span>}
+        </>
       )}
     </p>
   );

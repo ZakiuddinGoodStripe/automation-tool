@@ -1,17 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { columnTitle, highlightStart, providerProblem, weekdayOf } from './openSlot';
+import { dayShading, highlightStart, providerProblem } from './openSlot';
 
 describe('openSlot helpers', () => {
-  it('finds the weekday, Sunday first', () => {
-    expect(weekdayOf('2026-11-29')).toBe(0);
-    expect(weekdayOf('2026-12-05')).toBe(6);
-  });
-
-  it('titles the column the way the calendar does', () => {
-    expect(columnTitle('2026-11-29')).toBe('Sun, November 29');
-    expect(columnTitle('2026-12-01')).toBe('Tue, December 1');
-  });
-
   it('reads the start of the hover highlight in 24-hour time', () => {
     expect(highlightStart('01:05 AM - 01:25 AM')).toBe('01:05');
     expect(highlightStart('12:00 PM - 12:30 PM')).toBe('12:00');
@@ -48,4 +38,28 @@ it('rounds a start down to the 5-minute slot', () => {
   expect(slotStart('06:46')).toBe('06:45');
   expect(slotStart('14:30')).toBe('14:30');
   expect(slotStart('09:04')).toBe('09:00');
+});
+
+describe('dayShading', () => {
+  it('splits the day into open, exception and closed time; blue wins over peach and grey over both', () => {
+    expect(
+      dayShading([
+        { css: 'dhx_marked_timespan officeClosed_section', start: 0, end: 420 },
+        { css: 'dhx_marked_timespan unavailable_section', start: 420, end: 480 },
+        { css: 'dhx_marked_timespan available_section', start: 480, end: 1020 },
+        { css: 'dhx_marked_timespan unavailable_exception', start: 720, end: 780 },
+        { css: 'dhx_marked_timespan officeClosed_section', start: 960, end: 1080 },
+      ]),
+    ).toEqual([
+      { kind: 'closed', startTime: '00:00', endTime: '07:00' },
+      { kind: 'exception', startTime: '07:00', endTime: '08:00' },
+      { kind: 'open', startTime: '08:00', endTime: '12:00' },
+      { kind: 'exception', startTime: '12:00', endTime: '13:00' },
+      { kind: 'open', startTime: '13:00', endTime: '16:00' },
+      { kind: 'closed', startTime: '16:00', endTime: '18:00' },
+    ]);
+  });
+  it('leaves unshaded time out', () => {
+    expect(dayShading([{ css: 'dhx_marked_timespan available_section', start: 540, end: 600 }])).toEqual([{ kind: 'open', startTime: '09:00', endTime: '10:00' }]);
+  });
 });

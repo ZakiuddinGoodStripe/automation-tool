@@ -4,6 +4,7 @@ import type { Appointment, AppointmentExport } from './appointments/appointments
 import type { SendAppointmentsResult } from './api/sendAppointments';
 import type { PendingRequest } from './appointments/pendingRequests';
 import type { PatientHit, PatientQuery } from './patientSearch/patientSearch';
+import type { ShadedTime } from './calendar/openSlot';
 
 export interface DetectFormRequest {
   type: 'DETECT_FORM';
@@ -152,6 +153,8 @@ export interface MarkRequestScheduledRequest {
   type: 'MARK_REQUEST_SCHEDULED';
   id: string;
   externalAppointmentId: string;
+  /** For a new booking: the Confirmation Status ticked in the EHR. */
+  confirmation?: 'not_confirmed' | 'confirmed';
 }
 
 export type MarkRequestScheduledResponse = { ok: true } | { ok: false; error: string };
@@ -221,6 +224,7 @@ export interface OpenSlotRequest {
   provider: string;
   date: string; // yyyy-mm-dd
   startTime: string; // HH:mm
+  endTime?: string; // HH:mm
 }
 export type OpenSlotResponse = { ok: true } | { ok: false; error: string };
 export const isOpenSlotRequest = (m: unknown): m is OpenSlotRequest => {
@@ -228,7 +232,8 @@ export const isOpenSlotRequest = (m: unknown): m is OpenSlotRequest => {
   return (
     typeof r === 'object' && r !== null && r.type === 'OPEN_SLOT' &&
     typeof r.provider === 'string' && typeof r.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(r.date) &&
-    typeof r.startTime === 'string' && /^\d{2}:\d{2}$/.test(r.startTime)
+    typeof r.startTime === 'string' && /^\d{2}:\d{2}$/.test(r.startTime) &&
+    (r.endTime === undefined || (typeof r.endTime === 'string' && /^\d{2}:\d{2}$/.test(r.endTime)))
   );
 };
 
@@ -287,7 +292,10 @@ export interface ReadDayRequest {
   provider: string;
   switchProvider: boolean;
 }
-export type ReadDayResponse = { ok: true; appointments: Appointment[] } | { ok: false; error: string };
+/** `open`: the times the provider takes appointments that day (HH:mm ranges); null when the calendar showed no areas. */
+export type ReadDayResponse =
+  | { ok: true; appointments: Appointment[]; areas: ShadedTime[] | null }
+  | { ok: false; error: string };
 export const isReadDayRequest = (m: unknown): m is ReadDayRequest => {
   const r = m as Record<string, unknown> | null;
   return (
@@ -304,7 +312,7 @@ export interface ReadEhrDayRequest {
   provider: string;
 }
 export type ReadEhrDayResponse =
-  | { ok: true; visits: { startTime: string; endTime: string; type: string; patient: string }[] }
+  | { ok: true; visits: { startTime: string; endTime: string; type: string; patient: string; flags: string[] }[]; areas: ShadedTime[] | null }
   | { ok: false; error: string };
 export const isReadEhrDayRequest = (m: unknown): m is ReadEhrDayRequest => {
   const r = m as Record<string, unknown> | null;
@@ -328,3 +336,82 @@ export interface ShortcutMessage {
 }
 export const isShortcutMessage = (m: unknown): m is ShortcutMessage =>
   typeof m === 'object' && m !== null && (m as { type?: unknown }).type === 'SHORTCUT_NEXT';
+
+/**
+ * Side panel -> Eyefinity tab: tick one of the Add Appointment dialog's Confirmation Status radios, found by its label
+ * ("Not Confirmed", "Confirmed"). The dialog defaults to Confirmed.
+ */
+export interface SetConfirmationRequest {
+  type: 'SET_CONFIRMATION';
+  label: 'Not Confirmed' | 'Confirmed';
+}
+export type SetConfirmationResponse = { ok: true } | { ok: false; error: string };
+export const isSetConfirmationRequest = (m: unknown): m is SetConfirmationRequest => {
+  const r = m as Record<string, unknown> | null;
+  return typeof r === 'object' && r !== null && r.type === 'SET_CONFIRMATION' && (r.label === 'Not Confirmed' || r.label === 'Confirmed');
+};
+
+/**
+ * Side panel -> Eyefinity tab: press Eyefinity's own Save on the form that is showing (Add New Patient or Add Appointment),
+ * then wait for that form to close. Pressed once; never retried, so a slow page cannot make a second patient or visit.
+ */
+export interface PressSaveRequest {
+  type: 'PRESS_SAVE';
+  form: 'patient' | 'appointment';
+}
+export type PressSaveResponse = { ok: true } | { ok: false; error: string; pressed: boolean };
+export const isPressSaveRequest = (m: unknown): m is PressSaveRequest => {
+  const r = m as Record<string, unknown> | null;
+  return typeof r === 'object' && r !== null && r.type === 'PRESS_SAVE' && (r.form === 'patient' || r.form === 'appointment');
+};
+
+/** Web app -> background: do this request's Eyefinity task now (a new booking, or a Confirmation Status to change). */
+export interface BookInEhrRequest {
+  type: 'BOOK_IN_EHR';
+  id: string;
+}
+export type BookInEhrResponse = { ok: true } | { ok: false; error: string };
+export const isBookInEhrRequest = (m: unknown): m is BookInEhrRequest =>
+  typeof m === 'object' && m !== null && (m as { type?: unknown }).type === 'BOOK_IN_EHR' && typeof (m as { id?: unknown }).id === 'string';
+
+/** Side panel -> background: run this request's Eyefinity task now. `refill` starts a booking over (Fill again). */
+export interface RunEhrTaskRequest {
+  type: 'RUN_EHR_TASK';
+  id: string;
+  refill?: boolean;
+}
+export const isRunEhrTaskRequest = (m: unknown): m is RunEhrTaskRequest =>
+  typeof m === 'object' && m !== null && (m as { type?: unknown }).type === 'RUN_EHR_TASK' && typeof (m as { id?: unknown }).id === 'string';
+
+/** Web app -> background: where this request's Eyefinity task stands. */
+export interface EhrTaskStatusRequest {
+  type: 'EHR_TASK_STATUS';
+  id: string;
+}
+export type EhrTaskStatusResponse = { ok: true; state: 'queued' | 'working' | 'stopped' | 'none'; text?: string } | { ok: false; error: string };
+export const isEhrTaskStatusRequest = (m: unknown): m is EhrTaskStatusRequest =>
+  typeof m === 'object' && m !== null && (m as { type?: unknown }).type === 'EHR_TASK_STATUS' && typeof (m as { id?: unknown }).id === 'string';
+
+/** Side panel -> background: the visit's Confirmation Status in the EHR is now this; tell the service. */
+export interface MarkEhrConfirmationRequest {
+  type: 'MARK_EHR_CONFIRMATION';
+  id: string;
+  confirmation: 'not_confirmed' | 'confirmed';
+}
+export type MarkEhrConfirmationResponse = { ok: true } | { ok: false; error: string };
+export const isMarkEhrConfirmationRequest = (m: unknown): m is MarkEhrConfirmationRequest => {
+  const r = m as Record<string, unknown> | null;
+  return (
+    typeof r === 'object' && r !== null && r.type === 'MARK_EHR_CONFIRMATION' && typeof r.id === 'string' &&
+    (r.confirmation === 'not_confirmed' || r.confirmation === 'confirmed')
+  );
+};
+
+/** Side panel -> Eyefinity tab: open an existing appointment's dialog by its calendar id (as a double-click on it does). */
+export interface OpenVisitRequest {
+  type: 'OPEN_VISIT';
+  appointmentId: string;
+}
+export type OpenVisitResponse = { ok: true } | { ok: false; error: string };
+export const isOpenVisitRequest = (m: unknown): m is OpenVisitRequest =>
+  typeof m === 'object' && m !== null && (m as { type?: unknown }).type === 'OPEN_VISIT' && typeof (m as { appointmentId?: unknown }).appointmentId === 'string';

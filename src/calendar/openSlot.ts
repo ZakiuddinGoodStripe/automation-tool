@@ -1,19 +1,7 @@
 /**
- * Opening a calendar slot the way the operator does (the Eyefinity calendar is a DHTMLX scheduler). The page-world
- * bridge does the clicking; what can be decided without a page lives here so it can be tested.
+ * Opening a calendar slot (the Eyefinity calendar is a DHTMLX scheduler). The page-world bridge opens it; what can be
+ * decided without a page lives here so it can be tested.
  */
-
-/** Day of the week for a yyyy-mm-dd date, Sunday = 0 (the calendar's first column). */
-export function weekdayOf(ymd: string): number {
-  const [y, m, d] = ymd.split('-').map(Number) as [number, number, number];
-  return new Date(y, m - 1, d).getDay();
-}
-
-/** How the calendar titles a day column ("Sun, November 29"), to check the column is the day on the card. */
-export function columnTitle(ymd: string): string {
-  const [y, m, d] = ymd.split('-').map(Number) as [number, number, number];
-  return new Date(y, m - 1, d).toLocaleDateString('en-US', { weekday: 'short', month: 'long', day: 'numeric' });
-}
 
 /** The start of the slot the calendar's hover highlight shows ("01:05 AM - 01:25 AM"), as 24-hour HH:mm; blank if unreadable. */
 export function highlightStart(text: string): string {
@@ -59,4 +47,49 @@ export function dialogSlotProblem(
     (!open.date.trim() || open.date.trim() === `${m}/${d}/${y}`);
   if (same) return '';
   return `The open dialog is for ${open.resource || 'another provider'} ${open.date} ${open.time}, not this visit (${card.provider} ${m}/${d}/${y} ${card.startTime}). Close it, then try again.`;
+}
+
+/** A shaded area of one day on the Eyefinity calendar: its CSS class and where it lies, in minutes after midnight. */
+export interface DayArea {
+  css: string;
+  start: number;
+  end: number;
+}
+
+/** How Eyefinity shades a time: peach = open, blue = exception (not normally taken, may be booked on purpose), grey = closed. */
+export type AreaKind = 'open' | 'exception' | 'closed';
+export interface ShadedTime {
+  kind: AreaKind;
+  startTime: string; // HH:mm
+  endTime: string;
+}
+
+/**
+ * A day's shading from the calendar's areas (DHTMLX marked timespans): peach `available_section` is open; blue
+ * `unavailable_section` and `unavailable_exception` ("Exception", "Training") are exception time and win over peach;
+ * grey `officeClosed_section` ("Closed") wins over both. Unshaded time is left out. Worked out in 5-minute steps.
+ */
+export function dayShading(areas: DayArea[]): ShadedTime[] {
+  const STEP = 5;
+  const grid = new Array<AreaKind | null>((24 * 60) / STEP).fill(null);
+  const has = (a: DayArea, cls: string) => a.css.split(/\s+/).includes(cls);
+  const paint = (test: (a: DayArea) => boolean, kind: AreaKind) => {
+    for (const a of areas) {
+      if (!test(a)) continue;
+      for (let i = Math.max(0, Math.round(a.start / STEP)); i < Math.min(grid.length, Math.round(a.end / STEP)); i++) grid[i] = kind;
+    }
+  };
+  paint((a) => has(a, 'available_section'), 'open');
+  paint((a) => has(a, 'unavailable_section') || has(a, 'unavailable_exception'), 'exception');
+  paint((a) => has(a, 'officeClosed_section'), 'closed');
+  const hhmm = (i: number) => `${String(Math.floor((i * STEP) / 60)).padStart(2, '0')}:${String((i * STEP) % 60).padStart(2, '0')}`;
+  const out: ShadedTime[] = [];
+  for (let i = 0; i < grid.length; ) {
+    const kind = grid[i];
+    let j = i;
+    while (j < grid.length && grid[j] === kind) j++;
+    if (kind) out.push({ kind, startTime: hhmm(i), endTime: hhmm(j) });
+    i = j;
+  }
+  return out;
 }

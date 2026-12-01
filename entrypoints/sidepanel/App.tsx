@@ -63,7 +63,7 @@ function App() {
       )}
 
       <p className="save-reminder">
-        ChartFill never saves. Check the fields, then click <strong>Save</strong> in Eyefinity.
+        ChartFill saves bookings in Eyefinity and checks the calendar. It stops and asks you when it is unsure.
       </p>
     </main>
   );

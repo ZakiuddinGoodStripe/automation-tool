@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Appointment } from './appointments';
-import { findMovedAppointment, findSavedAppointment, patientVisitIds, paymentLines, stillBooked, toDurationLabel, toEhrDate, toEhrTime, toFormValues, type PendingRequest } from './pendingRequests';
+import { findMovedAppointment, findSavedAppointment, patientVisitIds, paymentLines, stillBooked, taskKind, toConfirmationLabel, toDurationLabel, toEhrDate, toEhrTime, toFormValues, type PendingRequest } from './pendingRequests';
 
 const req: PendingRequest = {
   id: 'r1',
@@ -33,6 +33,11 @@ describe('toFormValues', () => {
       'patient.dateOfBirth', 'patient.firstName', 'patient.lastName',
     ]);
     expect(v['appointment.note']).toBe('Reason: Annual exam\nVision: VSP X1');
+  });
+
+  it("puts the desk's own note first in the appointment note", () => {
+    const v = toFormValues({ ...req, appointment: { ...req.appointment, notes: ' Sunshine $0 copay ' } });
+    expect(v['appointment.note']).toBe('Sunshine $0 copay\nReason: Annual exam\nVision: VSP X1');
   });
 
   it('leaves empty values out so fields stay blank', () => {
@@ -121,5 +126,21 @@ describe('findMovedAppointment and stillBooked', () => {
     expect(stillBooked([cal({})], cancel)).toBe(true);
     expect(stillBooked([cal({ status: ['Cancelled'] })], cancel)).toBe(false);
     expect(stillBooked([cal({ appointmentId: 'E2' })], cancel)).toBe(false);
+  });
+});
+
+describe('the Confirmation Status ticked in Eyefinity', () => {
+  it('is Confirmed only when the service says so', () => {
+    expect(toConfirmationLabel({ ...req, confirmation: 'confirmed' })).toBe('Confirmed');
+    expect(toConfirmationLabel({ ...req, confirmation: 'not_confirmed' })).toBe('Not Confirmed');
+    expect(toConfirmationLabel(req)).toBe('Not Confirmed'); // an older service sends nothing
+  });
+});
+
+describe('what ChartFill has to do', () => {
+  it('reads a listed visit already in the EHR as a Confirmation Status change', () => {
+    expect(taskKind(req)).toBe('approved'); // older services send no status
+    expect(taskKind({ ...req, status: 'cancel_in_ehr' })).toBe('cancel_in_ehr');
+    expect(taskKind({ ...req, status: 'scheduled', confirmation: 'confirmed', ehrConfirmation: 'not_confirmed' })).toBe('confirm_in_ehr');
   });
 });

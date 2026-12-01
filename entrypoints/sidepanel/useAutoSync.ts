@@ -3,12 +3,12 @@ import type { FetchAppointmentsResponse, SendAppointmentsResponse } from '@/src/
 import { buildExport, toDateKey } from '@/src/appointments/appointments';
 import type { Settings } from '@/src/settings/settings';
 import type { Connection } from './connection';
-import { isFilling, setSyncing } from './syncGate';
+import { readRunState, STAGES_KEY } from '@/src/ehrRunner/runState';
+import { setSyncing } from './syncGate';
 
 const EVERY_MS = 5 * 60_000;
 const FIRST_MS = 3_000;
 const DAYS_AHEAD = 6; // today and the next six days
-const STAGES_KEY = 'chartfill.pendingStages'; // PendingView's progress on bookings being carried into Eyefinity
 const RECENT_MS = 30 * 60_000;
 
 export type SyncStatus = { kind: 'idle' } | { kind: 'ok'; at: number } | { kind: 'failed'; text: string };
@@ -37,10 +37,14 @@ export function useAutoSync(conn: Connection, settings: Settings): SyncStatus {
 
     async function run() {
       const tabId = connRef.current.eyefinityTabId;
-      if (running || stopped || tabId === null || isFilling() || (await bookingInProgress())) return;
+      if (running || stopped || tabId === null) return;
       running = true;
-      setSyncing(true);
+      // Say it is reading first, then look: the background runner sets its busy mark before it waits on this one,
+      // so the two never read and fill at once.
+      await setSyncing(true);
       try {
+        const runner = await readRunState();
+        if (runner.busy || runner.queue.length || runner.watching || (await bookingInProgress())) return;
         const now = new Date();
         const from = toDateKey(now);
         const to = toDateKey(new Date(now.getFullYear(), now.getMonth(), now.getDate() + DAYS_AHEAD));
@@ -54,7 +58,7 @@ export function useAutoSync(conn: Connection, settings: Settings): SyncStatus {
         setStatus({ kind: 'failed', text: 'Could not read the calendar. Reload Eyefinity (F5).' });
       } finally {
         running = false;
-        setSyncing(false);
+        await setSyncing(false);
       }
     }
 

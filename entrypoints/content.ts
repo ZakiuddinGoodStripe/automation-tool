@@ -21,6 +21,11 @@ import {
   isEhrStatusRequest,
   isSearchEhrPatientsRequest,
   isVerifyEhrPatientRequest,
+  isSetConfirmationRequest,
+  isPressSaveRequest,
+  isOpenVisitRequest,
+  type SetConfirmationResponse,
+  type PressSaveResponse,
   type ApplyFillResponse,
   type CaptureSchemaResponse,
   type ClickNewPatientResponse,
@@ -66,6 +71,15 @@ export default defineContentScript({
       document.dispatchEvent(new CustomEvent('chartfill:patient-search-request', { detail: JSON.stringify({ requestId, ...op }) }));
       return true;
     }
+
+    // #addApptModal is position:fixed, so offsetParent cannot tell whether something in it shows.
+    const shown = (el: HTMLElement) => el.getClientRects().length > 0 && getComputedStyle(el).visibility !== 'hidden';
+    /** A radio's label: <label for>, a wrapping <label>, else the text right after it. */
+    const radioLabel = (r: HTMLInputElement) => {
+      const text = (n: Node | null | undefined) => (n?.textContent ?? '').replace(/\s+/g, ' ').trim();
+      const byFor = r.id ? document.querySelector(`label[for="${CSS.escape(r.id)}"]`) : null;
+      return text(byFor) || text(r.closest('label')) || text(r.nextSibling) || text(r.nextElementSibling);
+    };
 
     function detectFormConfig() {
       return detectForm(formRegistry, window.location.href, document);
@@ -162,12 +176,13 @@ export default defineContentScript({
       if (isEhrStatusRequest(message)) return relayEhr({ op: 'status' }, sendResponse);
       if (isVerifyEhrPatientRequest(message)) return relayEhr({ op: 'verify', patient: message.patient }, sendResponse);
       if (isOpenSlotRequest(message)) {
-        return relayEhr({ op: 'openSlot', slot: { provider: message.provider, date: message.date, startTime: message.startTime } }, sendResponse);
+        return relayEhr({ op: 'openSlot', slot: { provider: message.provider, date: message.date, startTime: message.startTime, endTime: message.endTime } }, sendResponse);
       }
       if (isReadDayRequest(message)) {
         return relayEhr({ op: 'readDay', day: { date: message.date, provider: message.provider, switchProvider: message.switchProvider } }, sendResponse);
       }
       if (isCheckCalendarRequest(message)) return relayEhr({ op: 'checkPage' }, sendResponse);
+      if (isOpenVisitRequest(message)) return relayEhr({ op: 'openVisit', appointmentId: message.appointmentId }, sendResponse);
 
       if (isReadApptSlotRequest(message)) {
         const text = (sel: string) => (document.querySelector<HTMLElement>(`#addApptModal ${sel}`)?.textContent ?? '').replace(/\s+/g, ' ').trim();
@@ -259,6 +274,56 @@ export default defineContentScript({
               : { ok: false, error: 'The Add New Patient form did not open. Press + Patient in Eyefinity yourself.' };
           }
           sendResponse(response);
+        })();
+        return true;
+      }
+
+      // Ticks one Confirmation Status radio in the open Add Appointment dialog, found by its label text.
+      if (isSetConfirmationRequest(message)) {
+        const want = message.label.toLowerCase();
+        const radios = [...document.querySelectorAll<HTMLInputElement>('#addApptModal input[type="radio"]')].filter(
+          (r) => shown(r) && radioLabel(r).toLowerCase() === want,
+        );
+        if (radios.length !== 1) {
+          sendResponse({ ok: false, error: `Could not find the "${message.label}" Confirmation Status in Eyefinity. Tick it yourself.` } satisfies SetConfirmationResponse);
+          return undefined;
+        }
+        if (!radios[0]!.checked) radios[0]!.click();
+        sendResponse((radios[0]!.checked ? { ok: true } : { ok: false, error: `Eyefinity did not take "${message.label}". Tick it yourself.` }) satisfies SetConfirmationResponse);
+        return undefined;
+      }
+
+      // Presses Eyefinity's own Save on the showing form, once, then waits for that form to close. A form that stays open
+      // (a required field, a warning) is reported with the page's message; Save is never pressed a second time.
+      if (isPressSaveRequest(message)) {
+        void (async () => {
+          const buttons = [...document.querySelectorAll<HTMLElement>('#addApptModal button, #addApptModal input[type="button"], #addApptModal input[type="submit"], #addApptModal a.btn')].filter(
+            (b) => shown(b) && /^save$/i.test(((b as HTMLInputElement).value || b.textContent || '').replace(/\s+/g, ' ').trim()),
+          );
+          if (buttons.length !== 1 || (buttons[0] as HTMLButtonElement).disabled) {
+            return sendResponse({ ok: false, pressed: false, error: 'Could not find a single Save button in Eyefinity. Check the form and click Save yourself.' } satisfies PressSaveResponse);
+          }
+          const patientShown = () => [...document.querySelectorAll<HTMLElement>('input[id^="ui-id-"][id$="_primaryPhone"]')].some(shown);
+          const apptShown = () => {
+            const modal = document.querySelector<HTMLElement>('#addApptModal');
+            return !!modal && modal.classList.contains('show') && getComputedStyle(modal).display !== 'none';
+          };
+          const stillOpen = message.form === 'patient' ? patientShown : apptShown;
+          buttons[0]!.click();
+          const end = Date.now() + 15_000;
+          while (Date.now() < end && stillOpen()) await new Promise((r) => setTimeout(r, 200));
+          if (!stillOpen()) return sendResponse({ ok: true } satisfies PressSaveResponse);
+          const why = [...document.querySelectorAll<HTMLElement>('#addApptModal .field-validation-error, #addApptModal .text-danger, #addApptModal .alert, .bootbox .modal-body, .toast-message')]
+            .filter(shown)
+            .map((e) => (e.textContent ?? '').replace(/\s+/g, ' ').trim())
+            .filter(Boolean)
+            .slice(0, 3)
+            .join(' ');
+          sendResponse({
+            ok: false,
+            pressed: true,
+            error: `Save was pressed but the form is still open${why ? `: ${why}` : ''}. Fix it in Eyefinity and click Save yourself.`,
+          } satisfies PressSaveResponse);
         })();
         return true;
       }

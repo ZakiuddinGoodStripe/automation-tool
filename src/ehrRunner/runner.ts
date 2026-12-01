@@ -1,0 +1,503 @@
+import type {
+  ApplyFillResponse,
+  CaptureSchemaResponse,
+  ClickNewPatientResponse,
+  ClickSearchResponse,
+  OpenSlotResponse,
+  OpenVisitResponse,
+  PressSaveResponse,
+  ReadApptSlotResponse,
+  ReadDayResponse,
+  SelectPatientRowResponse,
+  SetConfirmationResponse,
+  VerifyEhrPatientResponse,
+} from '../messages';
+import type { SendDeps } from '../api/sendAppointments';
+import { listPendingRequests, markEhrConfirmation, markRequestCancelled, markRequestScheduled } from '../api/pendingRequests';
+import { exactRow } from '../patientSearch/pickRow';
+import { dialogSlotProblem } from '../calendar/openSlot';
+import {
+  findMovedAppointment,
+  findSavedAppointment,
+  patientVisitIds,
+  stillBooked,
+  taskKind,
+  toConfirmationLabel,
+  toEhrTime,
+  toFormValues,
+  toPatientFormValues,
+  type PendingRequest,
+} from '../appointments/pendingRequests';
+import type { Appointment } from '../appointments/appointments';
+import { EMPTY_RUN_STATE, RUN_STATE_KEY, STAGES_KEY, SYNC_STALE_MS, SYNCING_KEY, type Note, type RunState, type Stage } from './runState';
+
+// The Eyefinity runner, in the background: does each request's Eyefinity task start to finish, one at a time, whether
+// or not the side panel is open. Started by the web app (Create, Confirm) and by the panel's buttons.
+
+const STAGE_DAYS = 14;
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+const dayLabel = (ymd: string) => {
+  const [y, m, d] = ymd.split('-').map(Number) as [number, number, number];
+  return new Date(y, m - 1, d).toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' });
+};
+const slotText = (s: { date: string; startTime: string; provider: string }) => `${dayLabel(s.date)} ${toEhrTime(s.startTime)} (${s.provider})`;
+
+/** The panel button's words for a request's next run; messages name the same words. */
+export function nextLabel(r: PendingRequest, stage: Stage | undefined): string {
+  const kind = taskKind(r);
+  if (kind === 'move_in_ehr') return "Confirm it's moved";
+  if (kind === 'cancel_in_ehr') return "Confirm it's cancelled";
+  if (kind === 'confirm_in_ehr') return `Set ${toConfirmationLabel(r)} in Eyefinity`;
+  if (stage?.step === 'filled') return "Confirm it's saved";
+  return stage ? 'Continue' : 'Open slot and fill';
+}
+
+function friendly(err: unknown): string {
+  if (err instanceof Error && /Receiving end/i.test(err.message)) {
+    return 'Eyefinity needs a reload. Open Appointments > Calendar, press F5, then try again.';
+  }
+  return err instanceof Error ? err.message : String(err);
+}
+
+/** Thrown to stop a run with a note for a person. */
+class Stop extends Error {
+  constructor(readonly note: Note) {
+    super(note.text);
+  }
+}
+const stop = (kind: Note['kind'], text: string) => new Stop({ kind, text });
+
+/** The open Eyefinity tab, brought to the front: a tab in the background has its timers slowed down. */
+export async function findEyefinityTab(): Promise<{ id: number; windowId?: number; active: boolean } | null> {
+  const tabs = await browser.tabs.query({ url: 'https://pm.eyefinity.com/*' });
+  const tab = tabs.find((t) => t.active) ?? tabs[0];
+  return tab?.id ? { id: tab.id, windowId: tab.windowId, active: Boolean(tab.active) } : null;
+}
+async function eyefinityTabId(): Promise<number> {
+  const tab = await findEyefinityTab();
+  if (!tab) throw new Error('Open Eyefinity (Appointments > Calendar) in this browser, then try again.');
+  const [front] = await browser.tabs.query({ active: true, lastFocusedWindow: true });
+  if (front?.id === tab.id) return tab.id;
+  await browser.tabs.update(tab.id, { active: true });
+  if (tab.windowId !== undefined) await browser.windows.update(tab.windowId, { focused: true });
+  await sleep(1500); // the calendar redraws once it is shown again
+  return tab.id;
+}
+
+export function createRunner(deps: SendDeps) {
+  let state: RunState = { ...EMPTY_RUN_STATE };
+  let loaded: Promise<void> | null = null;
+  let pumping = false;
+  let watch: { id: string; timer: ReturnType<typeof setInterval> } | null = null;
+  const returnTabs = new Map<string, number>();
+
+  const load = () =>
+    (loaded ??= browser.storage.session.get(RUN_STATE_KEY).then((s) => {
+      const kept = { ...EMPTY_RUN_STATE, ...(s[RUN_STATE_KEY] as RunState | undefined) };
+      // The background was stopped mid-run: that request goes first again. Safe, as each run starts by reading the
+      // page and the calendar, and the stage stops a second slot from being opened.
+      const queue = kept.busy ? [kept.busy.id, ...kept.queue.filter((x) => x !== kept.busy!.id)] : kept.queue;
+      state = { ...kept, queue, busy: null, watching: null };
+    }));
+  const save = (patch: Partial<RunState>) => {
+    state = { ...state, ...patch };
+    return browser.storage.session.set({ [RUN_STATE_KEY]: state });
+  };
+  const step = (id: string, text: string) => save({ busy: { id, step: text } });
+  const setNote = (id: string, note: Note | null) => {
+    const notes = { ...state.notes };
+    if (note) notes[id] = note;
+    else delete notes[id];
+    return save({ notes });
+  };
+
+  async function stages(): Promise<Record<string, Stage>> {
+    const stored = (await browser.storage.local.get(STAGES_KEY))[STAGES_KEY] as Record<string, Stage> | undefined;
+    const cutoff = Date.now() - STAGE_DAYS * 86_400_000;
+    return Object.fromEntries(Object.entries(stored ?? {}).filter(([, s]) => s.at > cutoff));
+  }
+  async function setStage(id: string, stage: Stage | null) {
+    const next = await stages();
+    if (stage) next[id] = stage;
+    else delete next[id];
+    await browser.storage.local.set({ [STAGES_KEY]: next });
+  }
+  const stageOf = async (id: string) => (await stages())[id];
+
+  /** The panel's calendar sync is reading Eyefinity right now. */
+  async function syncing(): Promise<boolean> {
+    const at = (await browser.storage.session.get(SYNCING_KEY))[SYNCING_KEY] as number | undefined;
+    return !!at && Date.now() - at < SYNC_STALE_MS;
+  }
+
+  /** One provider's day, read from the Eyefinity calendar. The provider is picked in the Resource box first. */
+  async function readDay(r: PendingRequest, tabId: number): Promise<Appointment[]> {
+    await step(r.id, `Reading ${r.appointment.provider}'s calendar…`);
+    const day = (await browser.tabs.sendMessage(tabId, { type: 'READ_DAY', date: r.appointment.date, provider: r.appointment.provider, switchProvider: true })) as
+      | ReadDayResponse
+      | undefined;
+    if (!day) throw new Error('Reload the Eyefinity page (F5), then try again.');
+    if (!day.ok) throw new Error(day.error);
+    return day.appointments;
+  }
+
+  async function markScheduled(r: PendingRequest, externalAppointmentId: string, confirmation?: 'not_confirmed' | 'confirmed') {
+    await step(r.id, 'Marking it done…');
+    await markRequestScheduled(r.id, externalAppointmentId, deps, confirmation);
+    await setStage(r.id, null);
+  }
+
+  /**
+   * The appointment form is complete: tick the Confirmation Status, press Eyefinity's Save once, then find the saved
+   * visit on the calendar and report its id. Save is never pressed again from here: if the visit does not show up, the
+   * note says so and the "filled" stage stops a second slot from being opened.
+   */
+  async function saveVisit(tabId: number, r: PendingRequest, verified: string) {
+    const label = toConfirmationLabel(r);
+    await step(r.id, `Setting ${label}…`);
+    const conf = (await browser.tabs.sendMessage(tabId, { type: 'SET_CONFIRMATION', label })) as SetConfirmationResponse;
+    if (!conf.ok) throw stop('error', `${verified}Filled. ${conf.error} Then click Save in Eyefinity and press Confirm it's saved.`);
+    await step(r.id, 'Saving in Eyefinity…');
+    const saved = (await browser.tabs.sendMessage(tabId, { type: 'PRESS_SAVE', form: 'appointment' })) as PressSaveResponse;
+    if (!saved.ok) throw stop('error', `${saved.error} Then press Confirm it's saved.`);
+    // The calendar redraws a moment after the dialog closes.
+    for (let attempt = 0; attempt < 4; attempt++) {
+      await sleep(1500);
+      const day = await readDay(r, tabId);
+      const found = findSavedAppointment(day, r, (await stageOf(r.id))?.before);
+      if (found.ok) return await markScheduled(r, found.appointmentId, label === 'Confirmed' ? 'confirmed' : 'not_confirmed');
+      if (found.reason === 'ambiguous') {
+        throw stop('error', `Two new visits for ${r.patient.firstName} ${r.patient.lastName} on ${dayLabel(r.appointment.date)}. Delete the duplicate in Eyefinity, then press Confirm it's saved.`);
+      }
+    }
+    throw stop('info', `Saved, but not on ${r.appointment.provider}'s calendar yet. Press Confirm it's saved in a moment.`);
+  }
+
+  /** Waits for the operator to save the Add New Patient form, then puts the request back in the queue by itself. */
+  function stopWatching() {
+    if (watch) clearInterval(watch.timer);
+    watch = null;
+    if (state.watching) void save({ watching: null });
+  }
+  function watchPatientSave(r: PendingRequest, tabId: number) {
+    stopWatching();
+    const until = Date.now() + 10 * 60_000;
+    const timer = setInterval(async () => {
+      if (Date.now() > until) {
+        stopWatching();
+        return void pump();
+      }
+      try {
+        const captured = (await browser.tabs.sendMessage(tabId, { type: 'CAPTURE_SCHEMA' })) as CaptureSchemaResponse;
+        if (captured.ok && captured.request.formType === 'newPatientForm') return; // still on the patient form
+      } catch {
+        return; // the page is reloading: wait
+      }
+      stopWatching();
+      enqueueFront(r.id, { afterPatient: true });
+    }, 1500);
+    watch = { id: r.id, timer };
+    void save({ watching: r.id });
+  }
+
+  /**
+   * A booking to put into the EHR. Each run looks at the page and does the next step: finds the visit already saved
+   * (and reports its id), or opens the slot, searches, opens and fills the new-patient form, picks the one exact match,
+   * fills the appointment, sets its Confirmation Status and presses Eyefinity's own Save (the patient form's too), then
+   * reports the saved visit's id. Anything it cannot be sure of (several possible patients, a form that stays open) stops
+   * and is left to the operator.
+   * `chained`: this run already opened something and is filling it. `picked`: this run chose the patient row.
+   * `afterPatient`: the new-patient form just closed (saved, the operator says by closing it).
+   */
+  async function fill(r: PendingRequest, opts: { chained?: boolean; picked?: boolean; afterPatient?: boolean } = {}): Promise<void> {
+    const { chained = false, picked = false, afterPatient = false } = opts;
+    const name = `${r.patient.firstName} ${r.patient.lastName}`;
+    await step(r.id, 'Reading the page…');
+    const tabId = await eyefinityTabId();
+    const captured = (await browser.tabs.sendMessage(tabId, { type: 'CAPTURE_SCHEMA' })) as CaptureSchemaResponse;
+    // The appointment form stays in the page after its dialog closes, so ask whether the dialog is really open.
+    const apptOpen =
+      captured.ok && captured.request.formType === 'newAppointmentForm'
+        ? ((await browser.tabs.sendMessage(tabId, { type: 'READ_APPT_SLOT' })) as ReadApptSlotResponse)
+        : null;
+    // No patient or appointment form open: the visit is either saved already, or the slot has not been opened yet.
+    if (!captured.ok || (captured.request.formType !== 'newPatientForm' && captured.request.formType !== 'newAppointmentForm') || (apptOpen && !apptOpen.open)) {
+      if (chained) throw stop('error', 'A dialog opened that ChartFill cannot fill. Close it, then press Continue.');
+      const stage = await stageOf(r.id);
+      const day = await readDay(r, tabId);
+      const saved = findSavedAppointment(day, r, stage?.before);
+      if (saved.ok) return await markScheduled(r, saved.appointmentId);
+      if (saved.reason === 'ambiguous') {
+        throw stop('error', `Two new visits for ${name} on ${dayLabel(r.appointment.date)}. Delete the duplicate in Eyefinity, then try again.`);
+      }
+      // Filled before, yet nothing saved: never open a second slot on its own (that is how double bookings start).
+      if (stage?.step === 'filled') {
+        throw stop(
+          'refill',
+          `Not on ${r.appointment.provider}'s calendar for ${dayLabel(r.appointment.date)}. Saved at another time? Move it to ${toEhrTime(r.appointment.startTime)}, then Confirm it's saved. Not saved? Fill again.`,
+        );
+      }
+      // Not saved: note the patient's visits that day, then open the slot the way the operator would (nothing is saved).
+      await setStage(r.id, { before: stage?.before ?? patientVisitIds(day, r), step: 'opened', at: Date.now() });
+      await step(r.id, `Opening ${toEhrTime(r.appointment.startTime)} slot…`);
+      const opened = (await browser.tabs.sendMessage(tabId, {
+        type: 'OPEN_SLOT',
+        provider: r.appointment.provider,
+        date: r.appointment.date,
+        startTime: r.appointment.startTime,
+        endTime: r.appointment.endTime,
+      })) as OpenSlotResponse;
+      if (!opened.ok) throw stop('error', opened.error);
+      return await fill(r, { chained: true, afterPatient });
+    }
+    const formType = captured.request.formType;
+    // An appointment dialog the operator (or an earlier run) left open must be this visit's slot, or it is not filled.
+    if (formType === 'newAppointmentForm') {
+      const problem = apptOpen ? dialogSlotProblem(apptOpen, r.appointment) : '';
+      if (problem) throw stop('error', problem);
+    }
+    if (formType === 'newPatientForm') {
+      // Add New Patient: only for a patient the desk did not find in Eyefinity; an existing chart must not get a twin.
+      if (r.patient.existingPatientId) throw stop('error', 'This patient is already in Eyefinity. Close this form and search for them in Add Appointment.');
+      if (!r.patient.details) throw stop('error', 'No new-patient details on this booking. Ask the front desk to book it again as a new patient.');
+      await step(r.id, 'Filling the patient form…');
+      const filled = (await browser.tabs.sendMessage(tabId, {
+        type: 'APPLY_FILL',
+        response: { captureId: captured.request.captureId, values: toPatientFormValues(r) },
+      })) as ApplyFillResponse;
+      if (!filled.ok) throw stop('error', filled.error);
+      await save({ reports: { ...state.reports, [r.id]: filled.report } });
+      await setStage(r.id, { before: (await stageOf(r.id))?.before ?? [], step: 'patient', at: Date.now() });
+      await step(r.id, 'Saving the new patient…');
+      const savedPatient = (await browser.tabs.sendMessage(tabId, { type: 'PRESS_SAVE', form: 'patient' })) as PressSaveResponse;
+      if (savedPatient.ok) return await fill(r, { afterPatient: true });
+      // Not saved: the operator fixes the form and saves it; the watcher then carries on with the appointment.
+      watchPatientSave(r, tabId);
+      throw stop('error', `${savedPatient.error} ChartFill then fills the appointment.`);
+    }
+    // A new patient: Eyefinity unlocks "+ Patient" only after a search that found nobody. When it is unlocked, open
+    // that form and fill it; until then, fall through and fill the search.
+    if (r.patient.details && !r.patient.existingPatientId && !picked && !afterPatient) {
+      await step(r.id, 'Opening the new-patient form…');
+      const click = (await browser.tabs.sendMessage(tabId, { type: 'CLICK_NEW_PATIENT' })) as ClickNewPatientResponse;
+      if (!click.ok) throw stop('error', click.error);
+      if (click.state === 'clicked') return await fill(r, { chained: true });
+    }
+    // A patient the desk matched in Eyefinity earlier: confirm that chart is still there, under the same id, name and
+    // birth date, before anything is filled.
+    let verified = '';
+    const existingId = r.patient.existingPatientId;
+    if (existingId) {
+      await step(r.id, 'Checking the patient in Eyefinity…');
+      const dob = r.intake?.dateOfBirth || r.patient.dateOfBirth || '';
+      const check = (await browser.tabs.sendMessage(tabId, {
+        type: 'VERIFY_EHR_PATIENT',
+        patient: { id: existingId, firstName: r.patient.firstName.trim(), lastName: r.patient.lastName.trim(), dateOfBirth: dob },
+      })) as VerifyEhrPatientResponse;
+      if (!check.ok) throw stop('error', `Could not check the patient in Eyefinity: ${check.error}`);
+      if (!check.found) {
+        throw stop('error', "This patient's chart changed in Eyefinity (merged, renamed or removed). Nothing was filled. Check the chart, then ask the desk to rebook.");
+      }
+      verified = check.mrn ? `Patient confirmed (MRN ${check.mrn}). ` : 'Patient confirmed. ';
+    }
+    await step(r.id, 'Filling the appointment…');
+    const applied = (await browser.tabs.sendMessage(tabId, {
+      type: 'APPLY_FILL',
+      response: { captureId: captured.request.captureId, values: toFormValues(r) },
+    })) as ApplyFillResponse;
+    if (!applied.ok) throw stop('error', applied.error);
+    await save({ reports: { ...state.reports, [r.id]: applied.report } });
+    // The service type stays disabled until a patient is chosen, so a first fill only reaches the patient search.
+    const waiting = applied.report.results.some((x) => x.status === 'notReady');
+    // The search is filled: press Search. Nobody found + a new patient -> open and fill the new-patient form.
+    // Exactly this person -> choose them. Anyone else found -> stop; picking the patient is the operator's call.
+    if (waiting && !picked) {
+      await step(r.id, 'Searching patient…');
+      const searched = (await browser.tabs.sendMessage(tabId, { type: 'CLICK_SEARCH' })) as ClickSearchResponse;
+      if (searched.ok && searched.found === 0 && r.patient.details && !existingId) {
+        // Right after the new-patient form closed, nobody found means it was not saved: never open a second form on its own.
+        if (afterPatient) throw stop('error', `Eyefinity still finds no ${name}, so the new patient was not saved. Add them with + Patient, save, then press Continue.`);
+        await step(r.id, 'Opening the new-patient form…');
+        const click = (await browser.tabs.sendMessage(tabId, { type: 'CLICK_NEW_PATIENT' })) as ClickNewPatientResponse;
+        if (click.ok && click.state === 'clicked') return await fill(r, { chained: true });
+        throw stop('error', click.ok ? 'Nobody found, but + Patient is not available. Press + Patient in Eyefinity, then press Continue.' : click.error);
+      }
+      if (searched.ok && searched.found === 1) {
+        const dob = r.intake?.dateOfBirth || r.patient.dateOfBirth || '';
+        if (exactRow(searched.rows, { last: r.patient.lastName, first: r.patient.firstName, dob }) === 0) {
+          await step(r.id, 'Choosing the patient…');
+          const chose = (await browser.tabs.sendMessage(tabId, { type: 'SELECT_PATIENT_ROW' })) as SelectPatientRowResponse;
+          if (!chose.ok) throw stop('error', chose.error);
+          return await fill(r, { chained: true, picked: true });
+        }
+      }
+      if (searched.ok && searched.found > 0) {
+        throw stop(
+          'info',
+          `Eyefinity found ${searched.found} possible ${searched.found === 1 ? 'match' : 'matches'}. Pick the right patient${r.patient.details && !existingId ? ' (or + Patient if none is them)' : ''}, then press Continue.`,
+        );
+      }
+      if (!searched.ok) throw stop('error', searched.error);
+    }
+    if (!waiting) {
+      await setStage(r.id, { before: (await stageOf(r.id))?.before ?? [], step: 'filled', at: Date.now() });
+      return await saveVisit(tabId, r, verified);
+    }
+    throw stop(
+      'info',
+      `${verified}Patient search filled. ${r.patient.details && !existingId ? 'If nobody is found, press Continue to open the new-patient form.' : 'Pick the patient, then press Continue.'}`,
+    );
+  }
+
+  /**
+   * Staff decided the Confirmation Status after the visit went into Eyefinity (the card arrived and was checked, or was
+   * sent back). Opens that visit by its Eyefinity id, ticks the status, presses Save once, then reads the calendar back.
+   */
+  async function confirmTask(r: PendingRequest) {
+    const label = toConfirmationLabel(r);
+    const want = label === 'Confirmed';
+    const again = nextLabel(r, undefined);
+    await step(r.id, 'Reading the page…');
+    const tabId = await eyefinityTabId();
+    const visitNow = async () => (await readDay(r, tabId)).find((a) => a.appointmentId === r.externalAppointmentId);
+    const report = async () => {
+      await step(r.id, 'Marking it done…');
+      await markEhrConfirmation(r.id, want ? 'confirmed' : 'not_confirmed', deps);
+    };
+    const visit = await visitNow();
+    if (!visit) throw stop('error', `This visit is not on ${slotText(r.appointment)} in Eyefinity any more. Check it there.`);
+    if (visit.confirmed === want) return await report(); // already so (set by hand, or a lost reply)
+    await step(r.id, 'Opening the visit…');
+    const opened = (await browser.tabs.sendMessage(tabId, { type: 'OPEN_VISIT', appointmentId: visit.appointmentId })) as OpenVisitResponse;
+    if (!opened.ok) throw stop('error', opened.error);
+    // The dialog must be this visit's: same provider, day and time.
+    const slot = (await browser.tabs.sendMessage(tabId, { type: 'READ_APPT_SLOT' })) as ReadApptSlotResponse;
+    const problem = dialogSlotProblem(slot, r.appointment);
+    if (problem) throw stop('error', problem);
+    await step(r.id, `Setting ${label}…`);
+    const conf = (await browser.tabs.sendMessage(tabId, { type: 'SET_CONFIRMATION', label })) as SetConfirmationResponse;
+    if (!conf.ok) throw stop('error', `${conf.error} Then click Save in Eyefinity and press ${again}.`);
+    await step(r.id, 'Saving in Eyefinity…');
+    const saved = (await browser.tabs.sendMessage(tabId, { type: 'PRESS_SAVE', form: 'appointment' })) as PressSaveResponse;
+    if (!saved.ok) throw stop('error', `${saved.error} Then press ${again}.`);
+    for (let attempt = 0; attempt < 4; attempt++) {
+      await sleep(1500);
+      const after = await visitNow();
+      // An event that does not carry the flag cannot be read back: the closed dialog after Save is the answer then.
+      if (after && (after.confirmed === want || after.confirmed === undefined)) return await report();
+    }
+    throw stop('info', `Saved, but Eyefinity does not show ${label} yet. Press ${again} in a moment.`);
+  }
+
+  /** A move or cancel task: the operator changes the visit in Eyefinity; this checks the calendar and reports it. */
+  async function checkTask(r: PendingRequest) {
+    await step(r.id, 'Reading the page…');
+    const tabId = await eyefinityTabId();
+    const day = await readDay(r, tabId);
+    if (taskKind(r) === 'move_in_ehr') {
+      const moved = findMovedAppointment(day, r);
+      if (moved.ok) return await markScheduled(r, moved.appointmentId);
+      throw stop(
+        moved.reason === 'ambiguous' ? 'error' : 'info',
+        moved.reason === 'ambiguous'
+          ? `Two visits for ${r.patient.firstName} ${r.patient.lastName} at ${toEhrTime(r.appointment.startTime)}. Delete the duplicate in Eyefinity, then press Confirm it's moved.`
+          : `Not moved yet. In Eyefinity, move it${r.previousAppointment ? ` from ${slotText(r.previousAppointment)}` : ''} to ${slotText(r.appointment)}, save, then press Confirm it's moved.`,
+      );
+    }
+    if (stillBooked(day, r)) throw stop('info', `Still on the calendar. Cancel the ${slotText(r.appointment)} visit in Eyefinity, then press Confirm it's cancelled.`);
+    await step(r.id, 'Marking it done…');
+    await markRequestCancelled(r.id, deps);
+    await setStage(r.id, null);
+  }
+
+  // Options for the next run of a request, set by the patient-form watcher.
+  const runOpts = new Map<string, { afterPatient?: boolean }>();
+
+  /** Runs one request's task; true when it is done in Eyefinity and reported. */
+  async function runOne(id: string): Promise<boolean> {
+    await setNote(id, null);
+    await step(id, 'Getting the booking…');
+    const r = (await listPendingRequests(deps)).find((x) => x.id === id);
+    if (!r) return true; // nothing left to do in the EHR for it
+    const opts = runOpts.get(id) ?? {};
+    runOpts.delete(id);
+    try {
+      const kind = taskKind(r);
+      if (kind === 'approved') {
+        if (!opts.afterPatient) stopWatching();
+        await fill(r, opts);
+      } else {
+        stopWatching();
+        await (kind === 'confirm_in_ehr' ? confirmTask(r) : checkTask(r));
+      }
+      const reports = { ...state.reports };
+      delete reports[id];
+      await save({ reports });
+      return true;
+    } catch (err) {
+      await setNote(id, err instanceof Stop ? err.note : { kind: 'error', text: friendly(err) });
+      return false;
+    }
+  }
+
+  async function pump() {
+    await load();
+    if (pumping) return;
+    pumping = true;
+    try {
+      while (state.queue.length && !watch) {
+        const [id, ...rest] = state.queue;
+        // Busy first, so the calendar sync sees it and holds off; then wait out a sync already reading.
+        await save({ queue: rest, busy: { id: id!, step: 'Waiting for the calendar sync…' } });
+        while (await syncing()) await sleep(500);
+        let done = false;
+        try {
+          done = await runOne(id!);
+        } catch (err) {
+          await setNote(id!, { kind: 'error', text: friendly(err) });
+        }
+        await save({ busy: null });
+        // Done: back to the tab it came from (the web app). Anything left for a person: stay on Eyefinity, where it is.
+        const back = returnTabs.get(id!);
+        returnTabs.delete(id!);
+        if (done && back !== undefined) {
+          const tab = await browser.tabs.update(back, { active: true }).catch(() => undefined);
+          if (tab?.windowId !== undefined) await browser.windows.update(tab.windowId, { focused: true }).catch(() => undefined);
+        }
+      }
+    } finally {
+      pumping = false;
+    }
+  }
+
+  function enqueueFront(id: string, opts: { afterPatient?: boolean }) {
+    runOpts.set(id, opts);
+    void load().then(async () => {
+      await save({ queue: [id, ...state.queue.filter((x) => x !== id)] });
+      await pump();
+    });
+  }
+
+  return {
+    /** Puts a request in line (once) and starts working if idle. `refill` forgets how far it got, so it starts over. */
+    async enqueue(id: string, opts: { returnTabId?: number; refill?: boolean } = {}) {
+      await load();
+      if (opts.returnTabId !== undefined) returnTabs.set(id, opts.returnTabId);
+      if (opts.refill) await setStage(id, null);
+      if (state.busy?.id !== id && !state.queue.includes(id)) await save({ queue: [...state.queue, id] });
+      void pump();
+    },
+    /** Where a request stands, for the web app. */
+    async status(id: string): Promise<{ state: 'queued' | 'working' | 'stopped' | 'none'; text?: string }> {
+      await load();
+      if (state.busy?.id === id) return { state: 'working', text: state.busy.step };
+      if (state.queue.includes(id)) return { state: 'queued' };
+      if (state.watching === id) return { state: 'stopped', text: 'Waiting for the new patient to be saved in Eyefinity.' };
+      const note = state.notes[id];
+      return note ? { state: 'stopped', text: note.text } : { state: 'none' };
+    },
+    /** After a restart of the background: carry on with what was waiting. */
+    resume: () => void pump(),
+  };
+}

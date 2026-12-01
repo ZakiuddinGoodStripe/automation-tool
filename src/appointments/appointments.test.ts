@@ -38,15 +38,26 @@ describe('parseCard', () => {
       visionInsurance: 'No Insurance Selected',
       medicalInsurance: 'Medicare Part B',
       status: ['Confirmed', 'Scheduled'],
+      icons: ['note'],
     });
   });
 
+  it("reads Eyefinity's icons from the title row", () => {
+    const card = "<div class='scheduler-appt-title-row'><div class='schedule-appt-title-icons'> <i class='scheduler-icon-note'></i> <i class='scheduler-icon-confirmed'></i> <i class='scheduler-icon-minor'></i> </div></div> Exam";
+    expect(parseCard(card).icons).toEqual(['note', 'confirmed', 'minor']);
+  });
+
   it('tolerates an empty card', () => {
-    expect(parseCard('')).toEqual({ age: null, appointmentType: '', visionInsurance: null, medicalInsurance: null, status: [] });
+    expect(parseCard('')).toEqual({ age: null, appointmentType: '', visionInsurance: null, medicalInsurance: null, status: [], icons: [] });
   });
 });
 
 describe('toAppointment', () => {
+  it("carries the event's Confirmed flag only when the event has one", () => {
+    expect(toAppointment({ ...event(), Confirmed: false }).confirmed).toBe(false);
+    expect(toAppointment({ ...event(), Confirmed: true }).confirmed).toBe(true);
+    expect('confirmed' in toAppointment({ ...event(), Confirmed: undefined })).toBe(false);
+  });
   it('uses structured fields for names and times', () => {
     const a = toAppointment(event());
     expect(a).toMatchObject({

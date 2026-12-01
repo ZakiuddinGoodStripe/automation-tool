@@ -1,19 +1,17 @@
 import { useSyncExternalStore } from 'react';
+import { SYNCING_KEY } from '@/src/ehrRunner/runState';
 
 // Reading the Eyefinity calendar flips its week view for a moment, so it must never overlap with a task that is filling
-// the scheduler. Whoever is working says so here; the auto-sync waits, and the task buttons wait while it reads.
+// the scheduler. The sync says so here (and in storage, where the background runner looks before each task); the task
+// buttons wait while it reads.
 let syncing = false;
-let filling = false;
 const subscribers = new Set<() => void>();
 
-export function setSyncing(on: boolean): void {
+export async function setSyncing(on: boolean): Promise<void> {
   syncing = on;
   subscribers.forEach((fn) => fn());
+  await browser.storage.session.set({ [SYNCING_KEY]: on ? Date.now() : 0 }).catch(() => undefined);
 }
-export const setFilling = (on: boolean): void => {
-  filling = on;
-};
-export const isFilling = (): boolean => filling;
 
 /** True while the calendar is being read for the server. */
 export function useSyncing(): boolean {

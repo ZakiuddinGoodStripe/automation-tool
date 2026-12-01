@@ -9,12 +9,16 @@ export interface PendingRequest {
   id: string;
   /**
    * What ChartFill has to do: approved = put it into the EHR; move_in_ehr = the desk moved a visit already in the EHR
-   * (`previousAppointment` is where it still is); cancel_in_ehr = the desk cancelled a visit that is in the EHR.
-   * Absent from older services, which only listed approved ones.
+   * (`previousAppointment` is where it still is); cancel_in_ehr = the desk cancelled a visit that is in the EHR;
+   * scheduled = in the EHR, but its Confirmation Status there must change (see `taskKind`). Absent from older services, which only listed approved ones.
    */
-  status?: 'approved' | 'move_in_ehr' | 'cancel_in_ehr';
+  status?: 'approved' | 'move_in_ehr' | 'cancel_in_ehr' | 'scheduled';
   /** The EHR's id, once it is in the EHR. */
   externalAppointmentId?: string;
+  /** The EHR's Confirmation Status: not confirmed until staff have checked the card (cash starts confirmed). */
+  confirmation?: 'not_confirmed' | 'confirmed';
+  /** The Confirmation Status the EHR has, as ChartFill last set it. A listed 'scheduled' visit differs from `confirmation`. */
+  ehrConfirmation?: 'not_confirmed' | 'confirmed';
   previousAppointment?: { type: string; provider: string; date: string; startTime: string; endTime: string };
   patient: {
     firstName: string;
@@ -35,7 +39,7 @@ export interface PendingRequest {
       phoneType: 'mobile' | 'home' | 'work';
     };
   };
-  appointment: { type: string; provider: string; date: string; startTime: string; endTime: string };
+  appointment: { type: string; provider: string; date: string; startTime: string; endTime: string; notes?: string };
   /** How the patient pays, as the front desk took it when booking. */
   insurance?: {
     payBy: 'insurance' | 'cash';
@@ -102,6 +106,7 @@ const insuranceLine = (label: string, i?: { company: string; memberId: string })
  */
 export function toFormValues(r: PendingRequest): Record<string, FieldValue> {
   const note = [
+    r.appointment.notes?.trim(),
     ...paymentLines(r.insurance),
     r.intake?.reasonForVisit?.trim() && `Reason: ${r.intake.reasonForVisit.trim()}`,
     insuranceLine('Medical', r.intake?.medicalInsurance),
@@ -120,6 +125,18 @@ export function toFormValues(r: PendingRequest): Record<string, FieldValue> {
     'appointment.note': note,
   };
   return Object.fromEntries(Object.entries(values).filter(([, v]) => v));
+}
+
+export type TaskKind = 'approved' | 'move_in_ehr' | 'cancel_in_ehr' | 'confirm_in_ehr';
+
+/** What ChartFill has to do. A visit already in the EHR is only listed when its Confirmation Status there must change. */
+export function taskKind(r: PendingRequest): TaskKind {
+  return r.status === 'scheduled' ? 'confirm_in_ehr' : (r.status ?? 'approved');
+}
+
+/** The Confirmation Status radio to tick. Only an explicit "confirmed" is Confirmed: an older service that sends nothing gets Not Confirmed. */
+export function toConfirmationLabel(r: PendingRequest): 'Not Confirmed' | 'Confirmed' {
+  return r.confirmation === 'confirmed' ? 'Confirmed' : 'Not Confirmed';
 }
 
 /** "5551112222" -> "(555) 111-2222", the form's own mask. Anything that is not 10 digits is passed through as typed. */

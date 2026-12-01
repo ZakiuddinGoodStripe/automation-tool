@@ -26,7 +26,7 @@ describe('listPendingRequests', () => {
     const list = await listPendingRequests(deps(f));
     expect(list).toEqual([{ id: 'r1' }]);
     const [url, init] = f.mock.calls[0] as unknown as [string, RequestInit];
-    expect(url).toBe('https://svc.example/api/appointment-requests?status=approved,move_in_ehr,cancel_in_ehr');
+    expect(url).toBe('https://svc.example/api/appointment-requests?status=approved,move_in_ehr,cancel_in_ehr,confirm_in_ehr');
     expect((init.headers as Record<string, string>).Authorization).toBe('Bearer tok');
   });
 

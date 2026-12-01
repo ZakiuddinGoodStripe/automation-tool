@@ -1,4 +1,14 @@
-import { isReadEhrDayRequest, isSearchEhrPatientsRequest, type EhrStatusResponse, type ReadEhrDayResponse, type SearchEhrPatientsResponse } from '../src/messages';
+import {
+  isBookInEhrRequest,
+  isEhrTaskStatusRequest,
+  isReadEhrDayRequest,
+  isSearchEhrPatientsRequest,
+  type BookInEhrResponse,
+  type EhrStatusResponse,
+  type EhrTaskStatusResponse,
+  type ReadEhrDayResponse,
+  type SearchEhrPatientsResponse,
+} from '../src/messages';
 
 // Runs on the Dr. Priya web app's pages only. The page asks with window.postMessage; this relays to the background,
 // which asks the open Eyefinity tab. Nothing is stored here.
@@ -41,6 +51,30 @@ export default defineContentScript({
           .sendMessage(request)
           .then((response: ReadEhrDayResponse) => post({ type: 'READ_DAY_RESULT', id: data.id, response }))
           .catch(() => post({ type: 'READ_DAY_RESULT', id: data.id, response: { ok: false, error: 'The extension did not answer.' } }));
+        return;
+      }
+      if (data.type === 'BOOK') {
+        const request = { type: 'BOOK_IN_EHR', id: (data as { requestId?: unknown }).requestId };
+        if (!isBookInEhrRequest(request)) {
+          post({ type: 'BOOK_RESULT', id: data.id, response: { ok: false, error: 'The request was malformed.' } });
+          return;
+        }
+        browser.runtime
+          .sendMessage(request)
+          .then((response: BookInEhrResponse) => post({ type: 'BOOK_RESULT', id: data.id, response }))
+          .catch(() => post({ type: 'BOOK_RESULT', id: data.id, response: { ok: false, error: 'The extension did not answer.' } }));
+        return;
+      }
+      if (data.type === 'BOOK_STATUS') {
+        const request = { type: 'EHR_TASK_STATUS', id: (data as { requestId?: unknown }).requestId };
+        if (!isEhrTaskStatusRequest(request)) {
+          post({ type: 'BOOK_STATUS_RESULT', id: data.id, response: { ok: false, error: 'The request was malformed.' } });
+          return;
+        }
+        browser.runtime
+          .sendMessage(request)
+          .then((response: EhrTaskStatusResponse) => post({ type: 'BOOK_STATUS_RESULT', id: data.id, response }))
+          .catch(() => post({ type: 'BOOK_STATUS_RESULT', id: data.id, response: { ok: false, error: 'The extension did not answer.' } }));
         return;
       }
       if (data.type === 'SEARCH_PATIENTS') {

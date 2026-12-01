@@ -7,7 +7,8 @@ import {
   type SchedulerLike,
   type WaitDeps,
 } from '../src/appointments/appointments';
-import { columnTitle, highlightStart, providerProblem, slotStart, weekdayOf } from '../src/calendar/openSlot';
+import { dayShading, highlightStart, providerProblem, slotStart, type DayArea } from '../src/calendar/openSlot';
+import { toEhrTime } from '../src/appointments/pendingRequests';
 import { buildSearchBody, searchEhrPatients, toRows, verifyEhrPatient, type PatientQuery, type PatientRow } from '../src/patientSearch/patientSearch';
 
 /** The page's own patient panel calls this with its anti-forgery token; so do we (GET only, nothing is changed). */
@@ -116,10 +117,9 @@ export default defineContentScript({
     };
 
     /**
-     * Opens the Add Appointment dialog from a calendar slot, as the operator's own click does: the same mouse events at
-     * the slot's position. It checks first that the calendar shows the card's provider and the card's week, that the
-     * spot is an empty slot (not an existing appointment), and that Eyefinity's own hover highlight reads the card's
-     * start time. Any doubt throws before a click. Nothing is saved; the dialog only opens.
+     * Opens the Add Appointment dialog for the card's time with scheduler.addEventNow, the call Eyefinity's own code uses.
+     * It checks first that the calendar shows the card's provider and week and that the time is free, and afterwards that
+     * the dialog shows the card's time (a wrong one is closed unsaved). Nothing is saved; the dialog only opens.
      */
     // The toolbar's provider box (the visible one; a narrow window uses the Overflow copy). The filter boxes are not it.
     const resourceBox = () => [...document.querySelectorAll<HTMLSelectElement>('#toolbarResourcesSelect, #toolbarResourcesSelectOverflow')].find((s) => s.offsetParent !== null) ?? document.querySelector<HTMLSelectElement>('#toolbarResourcesSelect');
@@ -152,6 +152,28 @@ export default defineContentScript({
       if (wrongProvider) throw new Error(wrongProvider);
     }
 
+    /**
+     * The shaded areas (open, not taking appointments, exception, closed) of one day, read from the week the calendar shows
+     * now; null when that day is not shown. They are drawn in the day's column at hour_size_px per hour from midnight.
+     */
+    function readAreas(date: string): DayArea[] | null {
+      const day = parseDateKey(date);
+      const scheduler = (window as unknown as { scheduler?: { config?: { hour_size_px?: number; first_hour?: number }; getState?(): { min_date: Date; max_date: Date } } }).scheduler;
+      const st = scheduler?.getState?.();
+      const hourPx = scheduler?.config?.hour_size_px;
+      if (!day || !st || !hourPx || day < st.min_date || day >= st.max_date) return null;
+      const column = [...document.querySelectorAll<HTMLElement>('.dhx_cal_data .dhx_scale_holder, .dhx_cal_data .dhx_scale_holder_now')].find(
+        (h) => h.dataset.columnIndex === String(day.getDay()),
+      );
+      if (!column) return null;
+      const first = (scheduler.config?.first_hour ?? 0) * 60;
+      return [...column.querySelectorAll<HTMLElement>('.dhx_marked_timespan')].map((el) => {
+        const top = parseFloat(el.style.top) || 0;
+        const height = parseFloat(el.style.height) || 0;
+        return { css: el.className, start: first + Math.round((top / hourPx) * 60), end: first + Math.round(((top + height) / hourPx) * 60) };
+      });
+    }
+
     /** One provider's appointments on one day, without the patient lookups (quick). The week shown is put back after. */
     async function readDay(date: string, provider: string, pick: boolean) {
       const scheduler = (window as unknown as { scheduler?: SchedulerLike }).scheduler;
@@ -160,14 +182,21 @@ export default defineContentScript({
       await ensureProvider(provider, pick);
       const day = parseDateKey(date);
       if (!day) throw new Error('Choose a valid date.');
-      const result = await collectAppointments(scheduler, day, day, {
-        busy: () => inFlight > 0,
-        count: () => scheduler.getEvents().length,
-        sleep,
-        now: () => Date.now(),
-      });
+      let areas: DayArea[] | null = null;
+      const result = await collectAppointments(
+        scheduler,
+        day,
+        day,
+        { busy: () => inFlight > 0, count: () => scheduler.getEvents().length, sleep, now: () => Date.now() },
+        undefined,
+        () => {
+          areas = readAreas(date);
+        },
+      );
       if (result.incompleteWeeks.length) throw new Error('The calendar did not finish loading that week. Try again.');
-      return result.appointments.filter((a) => a.date === date);
+      // How the calendar shades that day (open, exception, closed). Null when it drew no areas (then nothing is judged by them).
+      const found = areas as DayArea[] | null;
+      return { appointments: result.appointments.filter((a) => a.date === date), areas: found && found.length ? dayShading(found) : null };
     }
 
     /** What ChartFill relies on in the calendar page, so a changed Eyefinity shows up front instead of in a half-done fill. */
@@ -183,10 +212,15 @@ export default defineContentScript({
       return problems;
     }
 
-    async function openSlot(slot: { provider: string; date: string; startTime: string }): Promise<void> {
-      type Sched = { setCurrentView?(d: Date, mode?: string): void; getState?(): { min_date: Date; max_date: Date } };
+    async function openSlot(slot: { provider: string; date: string; startTime: string; endTime?: string }): Promise<void> {
+      type Sched = {
+        setCurrentView?(d: Date, mode?: string): void;
+        getState?(): { min_date: Date; max_date: Date };
+        addEventNow?(e: { start_date: Date; end_date: Date }): unknown;
+        getEvents?(from: Date, to: Date): { text?: string }[];
+      };
       const scheduler = (window as unknown as { scheduler?: Sched }).scheduler;
-      if (!scheduler?.setCurrentView || !scheduler.getState) throw new Error('The appointment calendar is not loaded. Open Appointments > Calendar and reload the page.');
+      if (!scheduler?.setCurrentView || !scheduler.getState || !scheduler.addEventNow) throw new Error('The appointment calendar is not loaded. Open Appointments > Calendar and reload the page.');
       if (modalOpen()) throw new Error('A dialog is already open. Close it first.');
       await ensureProvider(slot.provider, true);
 
@@ -203,53 +237,71 @@ export default defineContentScript({
       }
       await sleep(300);
 
-      const column = weekdayOf(slot.date);
-      const holder = holders().find((h) => h.dataset.columnIndex === String(column));
-      const bar = document.querySelectorAll<HTMLElement>('.dhx_scale_bar')[column];
-      if (!holder || !bar || bar.innerText.trim() !== columnTitle(slot.date)) throw new Error('Could not find that day on the calendar. Open the slot yourself.');
-      const hours = [...document.querySelectorAll<HTMLElement>('.dhx_scale_hour')];
-      if (hours.length !== 24) throw new Error('The calendar layout is not what this expects. Open the slot yourself.');
-
-      const [h, m] = slotStart(slot.startTime).split(':').map(Number) as [number, number];
-      hours[h]!.scrollIntoView({ block: 'center' });
-      await sleep(200);
-      const hourPx = hours[1]!.getBoundingClientRect().top - hours[0]!.getBoundingClientRect().top;
-      const rect = holder.getBoundingClientRect();
-      const x = rect.left + rect.width / 2;
-      const y2 = hours[h]!.getBoundingClientRect().top + (m / 60) * hourPx + (hourPx / 12) * 0.4; // inside the 5-minute row
-      const target = document.elementFromPoint(x, y2);
-      if (!target || !holder.contains(target) || target.closest('.dhx_cal_event, .dhx_cal_event_line, .dhx_cal_event_clear')) {
-        throw new Error('That slot is not free on the calendar (something is already there), or is off screen. Nothing was opened.');
+      const want = slotStart(slot.startTime);
+      const [h, m] = want.split(':').map(Number) as [number, number];
+      const start = new Date(y, mo - 1, d, h, m);
+      const [eh, em] = (slot.endTime ?? '').split(':').map(Number);
+      const end = eh !== undefined && em !== undefined && !Number.isNaN(eh) && !Number.isNaN(em) && eh * 60 + em > h * 60 + m
+        ? new Date(y, mo - 1, d, eh, em)
+        : new Date(start.getTime() + 5 * 60_000);
+      // Never in closed (grey) or unshaded time. Blue exception time is allowed: the web app makes the desk confirm it first.
+      const areas = readAreas(slot.date);
+      const shading = areas && areas.length ? dayShading(areas) : null;
+      const startMin = h * 60 + m;
+      const endMin = end.getHours() * 60 + end.getMinutes() || 24 * 60;
+      const toMin = (t: string) => Number(t.slice(0, 2)) * 60 + Number(t.slice(3, 5));
+      if (shading) {
+        let covered = startMin;
+        for (const a of shading) if (a.kind !== 'closed' && toMin(a.startTime) <= covered && toMin(a.endTime) > covered) covered = toMin(a.endTime);
+        if (covered < endMin) throw new Error(`${slot.provider}'s calendar is closed at ${toEhrTime(want)} on that day (grey on the calendar). Nothing was opened.`);
       }
+      // Only the card's provider is on the calendar (checked above), so anything already in that time is theirs.
+      const taken = (scheduler.getEvents?.(start, end) ?? []).filter((e) => e.text !== 'New event');
+      if (taken.length) throw new Error(`${toEhrTime(want)} is not free on the calendar (something is already there). Nothing was opened.`);
+      if ((window as unknown as { isLightboxOpen?: boolean }).isLightboxOpen === true) throw new Error('A dialog is already open. Close it first.');
+      // Eyefinity's own way to open Add Appointment for a time (its getAppointmentDetailHandler does the same): no mouse,
+      // so a calendar that scrolls or redraws cannot move the slot.
+      scheduler.addEventNow!({ start_date: start, end_date: end });
+      if (!(await until(modalOpen, 5000))) throw new Error('Eyefinity did not open the dialog (the slot may be closed or in the past). Open the slot yourself.');
 
-      const fire = (type: string, detail = 1) =>
-        target.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, view: window, clientX: x, clientY: y2, detail, button: 0 }));
-      fire('mousemove');
-      await sleep(250);
-      const shown = document.querySelector<HTMLElement>('.highlighted_time')?.innerText ?? '';
-      if (highlightStart(shown) !== slotStart(slot.startTime)) {
-        throw new Error(`Could not confirm the slot: the calendar highlighted "${shown.trim() || 'nothing'}" instead of ${slotStart(slot.startTime)}. Nothing was opened. Open the slot yourself.`);
-      }
-
-      // One click first: if Eyefinity opens its dialog on a single click, a second would act on the open dialog.
-      const press = (n: number) => {
-        fire('mousedown', n);
-        fire('mouseup', n);
-        fire('click', n);
-      };
-      press(1);
-      if (!(await until(modalOpen, 1200))) {
-        press(2);
-        fire('dblclick', 2);
-        if (!(await until(modalOpen, 5000))) throw new Error('Eyefinity did not open the dialog (the slot may be closed or in the past). Open the slot yourself.');
+      // The dialog must be for the card's time. A wrong one is closed unsaved (its × only dismisses it).
+      const timeBox = () => document.querySelector<HTMLInputElement>('#addApptModal #appointmentTime')?.value ?? '';
+      await until(() => timeBox().trim() !== '', 2000);
+      if (highlightStart(timeBox()) !== want) {
+        const opened = timeBox().trim() || 'another time';
+        const close = [...document.querySelectorAll<HTMLElement>('#addApptModal .close, #addApptModal [data-dismiss="modal"]')].find((b) => b.getClientRects().length > 0);
+        close?.click();
+        await until(() => !modalOpen(), 3000);
+        throw new Error(
+          modalOpen()
+            ? `Eyefinity opened ${opened} instead of ${toEhrTime(want)}. Close that dialog without saving, then try again.`
+            : `Eyefinity opened ${opened} instead of ${toEhrTime(want)}, so ChartFill closed it unsaved. Try again.`,
+        );
       }
       await sleep(400);
     }
 
+    /**
+     * Opens an existing appointment's dialog by its calendar id with scheduler.showLightbox, which is what a double-click
+     * on the visit does (Eyefinity replaces showLightbox with its own dialog). The visit must be loaded on the calendar,
+     * so the panel reads its day first. Nothing is saved; the dialog only opens.
+     */
+    async function openVisit(appointmentId: string): Promise<void> {
+      const scheduler = (window as unknown as { scheduler?: { getEvents?(): { id: number | string }[]; showLightbox?(id: number | string): void } }).scheduler;
+      if (!scheduler?.getEvents || !scheduler.showLightbox) throw new Error('The appointment calendar is not loaded. Open Appointments > Calendar and reload the page.');
+      if (modalOpen() || (window as unknown as { isLightboxOpen?: boolean }).isLightboxOpen === true) throw new Error('A dialog is already open. Close it first.');
+      const event = scheduler.getEvents().find((e) => String(e.id) === appointmentId);
+      if (!event) throw new Error('That visit is not on the calendar shown. Open its day, then try again.');
+      scheduler.showLightbox(event.id);
+      if (!(await until(modalOpen, 5000))) throw new Error('Eyefinity did not open the visit. Double-click it on the calendar yourself.');
+      await sleep(600); // the dialog loads the visit's details just after it shows
+    }
+
     type EhrOp = {
       requestId: string;
-      op: 'status' | 'search' | 'verify' | 'openSlot' | 'readDay' | 'checkPage';
-      slot?: { provider: string; date: string; startTime: string };
+      op: 'status' | 'search' | 'verify' | 'openSlot' | 'openVisit' | 'readDay' | 'checkPage';
+      appointmentId?: string;
+      slot?: { provider: string; date: string; startTime: string; endTime?: string };
       day?: { date: string; provider: string; switchProvider: boolean };
       query?: PatientQuery;
       patient?: { id: string; firstName: string; lastName: string; dateOfBirth: string };
@@ -269,8 +321,11 @@ export default defineContentScript({
         } else if (parsed.op === 'openSlot' && parsed.slot) {
           await openSlot(parsed.slot);
           replySearch({ requestId, ok: true });
+        } else if (parsed.op === 'openVisit' && parsed.appointmentId) {
+          await openVisit(parsed.appointmentId);
+          replySearch({ requestId, ok: true });
         } else if (parsed.op === 'readDay' && parsed.day) {
-          replySearch({ requestId, ok: true, appointments: await readDay(parsed.day.date, parsed.day.provider, parsed.day.switchProvider) });
+          replySearch({ requestId, ok: true, ...(await readDay(parsed.day.date, parsed.day.provider, parsed.day.switchProvider)) });
         } else if (parsed.op === 'checkPage') {
           replySearch({ requestId, ok: true, problems: checkPage() });
         } else if (parsed.op === 'search' && parsed.query) {

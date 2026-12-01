@@ -1,6 +1,7 @@
 import { sendAppointments, signIn, testAppointmentsConnection, TOKEN_KEY, type FetchDeps, type SendDeps } from '../src/api/sendAppointments';
-import { listPendingRequests, markRequestCancelled, markRequestScheduled } from '../src/api/pendingRequests';
+import { listPendingRequests, markEhrConfirmation, markRequestCancelled, markRequestScheduled } from '../src/api/pendingRequests';
 import { loadSettings } from '../src/settings/settingsStore';
+import { createRunner, findEyefinityTab } from '../src/ehrRunner/runner';
 import {
   isMarkRequestCancelledRequest,
   isReadEhrDayRequest,
@@ -13,6 +14,13 @@ import {
   isSearchEhrPatientsRequest,
   isAppointmentsSignInRequest,
   isSendAppointmentsRequest,
+  isBookInEhrRequest,
+  isRunEhrTaskRequest,
+  isEhrTaskStatusRequest,
+  type EhrTaskStatusResponse,
+  isMarkEhrConfirmationRequest,
+  type BookInEhrResponse,
+  type MarkEhrConfirmationResponse,
   isTestAppointmentsConnectionRequest,
   type AppointmentsSignInResponse,
   type FetchPendingRequestsResponse,
@@ -37,6 +45,9 @@ const sendDeps: SendDeps = {
   setToken: (token) => (token ? browser.storage.session.set({ [TOKEN_KEY]: token }) : browser.storage.session.remove(TOKEN_KEY)),
 };
 
+// Does each request's Eyefinity task, one at a time, with or without the side panel.
+const runner = createRunner(sendDeps);
+
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
@@ -60,6 +71,8 @@ export default defineBackground(() => {
     if (command === 'next-step') browser.runtime.sendMessage({ type: 'SHORTCUT_NEXT' }).catch(() => undefined); // no panel open: nothing to do
   });
 
+  runner.resume(); // the background restarted: carry on with anything left waiting
+
   browser.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     if (isMarkRequestCancelledRequest(message)) {
       (async (): Promise<MarkRequestCancelledResponse> => {
@@ -70,6 +83,32 @@ export default defineBackground(() => {
           return { ok: false, error: errorMessage(error) };
         }
       })().then(sendResponse);
+      return true;
+    }
+
+    if (isBookInEhrRequest(message)) {
+      // From the web app: the desk just booked (or confirmed) this. The runner does it in the open Eyefinity tab now,
+      // panel open or not, then shows the web app's tab again.
+      (async (): Promise<BookInEhrResponse> => {
+        if (!(await sendDeps.getToken())) return { ok: false, error: 'ChartFill is signed out. Open ChartFill and sign in with the front-desk code.' };
+        if (!(await findEyefinityTab())) return { ok: false, error: 'Eyefinity is not open in this browser. Open Appointments > Calendar there.' };
+        await runner.enqueue(message.id, { returnTabId: _sender.tab?.id });
+        return { ok: true };
+      })().then(sendResponse, (error) => sendResponse({ ok: false, error: errorMessage(error) }));
+      return true;
+    }
+
+    if (isRunEhrTaskRequest(message)) {
+      // From the side panel's buttons and shortcut.
+      runner.enqueue(message.id, { refill: message.refill }).then(() => sendResponse({ ok: true }), (error) => sendResponse({ ok: false, error: errorMessage(error) }));
+      return true;
+    }
+
+    if (isEhrTaskStatusRequest(message)) {
+      runner.status(message.id).then(
+        (s): EhrTaskStatusResponse => ({ ok: true, ...s }),
+        (error): EhrTaskStatusResponse => ({ ok: false, error: errorMessage(error) }),
+      ).then(sendResponse);
       return true;
     }
 
@@ -86,7 +125,8 @@ export default defineBackground(() => {
           if (!day.ok) return { ok: false, error: /^The calendar is showing/.test(day.error) ? `Eyefinity's calendar is showing another provider, not ${message.provider}.` : day.error };
           return {
             ok: true,
-            visits: day.appointments.map((a) => ({ startTime: a.startTime, endTime: a.endTime, type: a.appointmentType, patient: `${a.firstName} ${a.lastName}`.trim() })),
+            visits: day.appointments.map((a) => ({ startTime: a.startTime, endTime: a.endTime, type: a.appointmentType, patient: `${a.firstName} ${a.lastName}`.trim(), flags: a.icons ?? [] })),
+            areas: day.areas,
           };
         } catch {
           return { ok: false, error: 'Eyefinity did not answer.' };
@@ -140,10 +180,22 @@ export default defineBackground(() => {
       return true;
     }
 
+    if (isMarkEhrConfirmationRequest(message)) {
+      (async (): Promise<MarkEhrConfirmationResponse> => {
+        try {
+          await markEhrConfirmation(message.id, message.confirmation, sendDeps);
+          return { ok: true };
+        } catch (error) {
+          return { ok: false, error: errorMessage(error) };
+        }
+      })().then(sendResponse);
+      return true;
+    }
+
     if (isMarkRequestScheduledRequest(message)) {
       (async (): Promise<MarkRequestScheduledResponse> => {
         try {
-          await markRequestScheduled(message.id, message.externalAppointmentId, sendDeps);
+          await markRequestScheduled(message.id, message.externalAppointmentId, sendDeps, message.confirmation);
           return { ok: true };
         } catch (error) {
           return { ok: false, error: errorMessage(error) };

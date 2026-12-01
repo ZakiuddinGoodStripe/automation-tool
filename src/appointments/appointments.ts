@@ -116,9 +116,13 @@ export interface Appointment {
   medicalInsurance: string | null;
   /** Status lines shown on the card, e.g. "Confirmed", "Scheduled". */
   status: string[];
+  /** The icons in the card's title row, by name: `scheduler-icon-note` -> "note" (also "confirmed", "minor"). */
+  icons?: string[];
   note: string | null;
   telehealth: boolean;
   resourceId: string | null;
+  /** The EHR's Confirmation Status (the event's own flag); absent when the event does not carry it. */
+  confirmed?: boolean;
   /** From the EHR patient record; absent when it could not be read. */
   patient?: PatientDetails;
 }
@@ -154,8 +158,10 @@ function decodeEntities(s: string): string {
  * separated by <br/>. Only the part after the title block is read here; name and times come from
  * structured fields instead, which are more reliable.
  */
-export function parseCard(html: string): Pick<Appointment, 'age' | 'appointmentType' | 'visionInsurance' | 'medicalInsurance' | 'status'> {
+export function parseCard(html: string): Pick<Appointment, 'age' | 'appointmentType' | 'visionInsurance' | 'medicalInsurance' | 'status' | 'icons'> {
   const ageMatch = /schedule-appt-title-age[^>]*>\s*\(\s*(\d+)\s*\)/.exec(html);
+  const iconRow = /schedule-appt-title-icons[^>]*>([\s\S]*?)<\/div>/.exec(html)?.[1] ?? '';
+  const icons = [...iconRow.matchAll(/scheduler-icon-([\w-]+)/g)].map((m) => m[1]!);
   // Drop the title row: it is a run of nested divs that ends before the first line break.
   const plain = (s: string) => decodeEntities(s.replace(/<[^>]*>/g, ' ')).replace(/\s+/g, ' ').trim();
   const lines = html
@@ -181,6 +187,7 @@ export function parseCard(html: string): Pick<Appointment, 'age' | 'appointmentT
     visionInsurance,
     medicalInsurance,
     status,
+    icons,
   };
 }
 
@@ -205,6 +212,7 @@ export function toAppointment(e: RawEvent): Appointment {
     note: e.Note?.trim() ? e.Note.trim() : null,
     telehealth: Boolean(e.IsTelehealthEnabled),
     resourceId: e.resourceId === undefined ? null : String(e.resourceId),
+    ...(typeof e.Confirmed === 'boolean' ? { confirmed: e.Confirmed } : {}),
   };
 }
 
@@ -259,6 +267,8 @@ export async function collectAppointments(
   to: Date,
   deps: WaitDeps,
   options?: WaitOptions,
+  /** Called while each week is shown and loaded, before the next one (to read what only the page shows). */
+  onWeek?: () => void,
 ): Promise<CollectResult> {
   const original = scheduler.getState();
   const originalDate = new Date(original.date);
@@ -275,6 +285,7 @@ export async function collectAppointments(
       const loaded = await waitForSettle(deps, options);
       if (!loaded) incompleteWeeks.push(toDateKey(min_date));
       for (const e of scheduler.getEvents()) byId.set(String(e.id), e);
+      onWeek?.();
       // Step by the scheduler's own week boundaries so the first-day-of-week setting never matters.
       cursor = new Date(max_date);
     }

@@ -1,12 +1,14 @@
 import type { PendingRequest } from '../appointments/pendingRequests';
 import { call, prepare, rejectToken, SendAppointmentsError, type SendDeps } from './sendAppointments';
 
-const LIST_PATH = '/api/appointment-requests?status=approved,move_in_ehr,cancel_in_ehr';
+const LIST_PATH = '/api/appointment-requests?status=approved,move_in_ehr,cancel_in_ehr,confirm_in_ehr';
 const scheduledPath = (id: string) => `/api/appointment-requests/${encodeURIComponent(id)}/scheduled`;
 const cancelledPath = (id: string) => `/api/appointment-requests/${encodeURIComponent(id)}/cancelled`;
+const ehrConfirmationPath = (id: string) => `/api/appointment-requests/${encodeURIComponent(id)}/ehr-confirmation`;
 
 /**
- * What waits to be done in the EHR, by appointment day and time: bookings to create, visits to move, visits to cancel.
+ * What waits to be done in the EHR, by appointment day and time: bookings to create, visits to move, visits to cancel,
+ * and visits whose Confirmation Status there must change.
  * Uses the same service and FrontDesk sign-in as the calendar sync.
  */
 export async function listPendingRequests(deps: SendDeps): Promise<PendingRequest[]> {
@@ -22,12 +24,20 @@ export async function listPendingRequests(deps: SendDeps): Promise<PendingReques
   }
 }
 
-/** Tells the service the request now exists in the EHR, under this EHR appointment id. Safe to repeat. */
-export async function markRequestScheduled(id: string, externalAppointmentId: string, deps: SendDeps): Promise<void> {
+/**
+ * Tells the service the request now exists in the EHR, under this EHR appointment id, and (for a new booking) which
+ * Confirmation Status was ticked there. Safe to repeat.
+ */
+export async function markRequestScheduled(
+  id: string,
+  externalAppointmentId: string,
+  deps: SendDeps,
+  confirmation?: 'not_confirmed' | 'confirmed',
+): Promise<void> {
   const target = await prepare(deps);
   const res = await call(target, scheduledPath(id), deps, {
     method: 'POST',
-    body: { externalAppointmentId: externalAppointmentId.slice(0, 50) },
+    body: { externalAppointmentId: externalAppointmentId.slice(0, 50), ...(confirmation ? { confirmation } : {}) },
   });
   await rejectToken(res, deps);
   if (res.status === 404) throw new SendAppointmentsError('The service no longer has this request.');
@@ -43,4 +53,14 @@ export async function markRequestCancelled(id: string, deps: SendDeps): Promise<
   if (res.status === 404) throw new SendAppointmentsError('The service no longer has this request.');
   if (res.status === 409) throw new SendAppointmentsError('The service says this request is no longer waiting to be cancelled. Press Refresh.');
   if (!res.ok) throw new SendAppointmentsError(`The service did not accept the update (HTTP ${res.status}). Press Check again.`);
+}
+
+/** Tells the service the visit's Confirmation Status in the EHR is now this (read back from the calendar). Safe to repeat. */
+export async function markEhrConfirmation(id: string, confirmation: 'not_confirmed' | 'confirmed', deps: SendDeps): Promise<void> {
+  const target = await prepare(deps);
+  const res = await call(target, ehrConfirmationPath(id), deps, { method: 'POST', body: { confirmation } });
+  await rejectToken(res, deps);
+  if (res.status === 404) throw new SendAppointmentsError('The service no longer has this request.');
+  if (res.status === 409) throw new SendAppointmentsError('The service says this visit was moved or cancelled meanwhile. Press Refresh.');
+  if (!res.ok) throw new SendAppointmentsError(`The service did not accept the update (HTTP ${res.status}). Eyefinity is changed; press the button again.`);
 }

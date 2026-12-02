@@ -1,6 +1,9 @@
-# Hospital system API contract (draft v1)
+# Fill-from-record API contract (draft v1)
 
-What ChartFill needs from the hospital's system. One endpoint. ChartFill reads the
+**Status: retired 2026-11-30.** The Fill tab, its client (`fetchValues`) and the local mock (`npm run mock-api`) were
+removed from the extension; nothing calls this endpoint. Kept for reference for the planned exam data-entry tab.
+
+What ChartFill needs from the server. One endpoint. ChartFill reads the
 exam page, asks for the values of a fixed list of fields, and fills what comes back.
 The operator reviews and saves; ChartFill never saves or submits.
 
@@ -113,8 +116,20 @@ carry no patient data.
 3. Can the endpoint be reached from the clinic workstations' browsers (network, firewall, allow-list)?
 4. Provider names: confirmed to match Eyefinity exactly. Who maintains that if they diverge?
 
-## Trying it without the hospital system
+## Trying it without the server
 
 `npm run mock-api` starts a local server that implements this contract
 (`http://localhost:8787/chartfill`, key `demo-key`; it knows patient `3717251`). In ChartFill
 Settings choose **Live**, enter that URL and key, save, then **Test connection**.
+
+---
+
+# Appointment sync
+
+Not part of this contract. The extension sends appointments to `dr-app-api` as check-ins, using that API's own
+login (`POST /api/auth/login`, role `FrontDesk` and the operator's code, bearer token back), then
+`GET /api/patient-check-in/static-options` (to pick the required `paymentMode`) and one `POST /api/patient-check-in/save`
+per appointment, with the EHR appointment id as `externalAppointmentId`. The Pending tab uses the same sign-in for
+`GET /api/appointment-requests?status=approved` and `POST /api/appointment-requests/{id}/scheduled`. See
+`app-api/docs/api.md` and `app-api/docs/auth.md` in the parent folder, and `src/api/sendAppointments.ts`,
+`src/api/pendingRequests.ts`.

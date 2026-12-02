@@ -74,14 +74,18 @@ export async function findEyefinityTab(): Promise<{ id: number; windowId?: numbe
   const tab = tabs.find((t) => t.active) ?? tabs[0];
   return tab?.id ? { id: tab.id, windowId: tab.windowId, active: Boolean(tab.active) } : null;
 }
+/**
+ * The Eyefinity tab, ready to drive WITHOUT taking the person away from the web app. Chrome only slows a tab that is
+ * hidden, so what is needed is a tab that is the visible one in its window, not a focused window. If Eyefinity is
+ * already the visible tab of its own window, use it as is. If it sits behind the web app in the same window, move it
+ * into a window of its own (not focused) instead of switching to it. SPIKE: needs a live run.
+ */
 async function eyefinityTabId(): Promise<number> {
   const tab = await findEyefinityTab();
   if (!tab) throw new Error('Open Eyefinity (Appointments > Calendar) in this browser, then try again.');
-  const [front] = await browser.tabs.query({ active: true, lastFocusedWindow: true });
-  if (front?.id === tab.id) return tab.id;
-  await browser.tabs.update(tab.id, { active: true });
-  if (tab.windowId !== undefined) await browser.windows.update(tab.windowId, { focused: true });
-  await sleep(1500); // the calendar redraws once it is shown again
+  if (tab.active) return tab.id; // visible in its window: not throttled, nothing to switch
+  await browser.windows.create({ tabId: tab.id, focused: false, type: 'normal' }); // detach; stays behind the web app
+  await sleep(1500); // the calendar redraws once it is shown in its own window
   return tab.id;
 }
 

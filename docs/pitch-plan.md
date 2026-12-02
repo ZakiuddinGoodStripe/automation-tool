@@ -9,16 +9,16 @@ What is already strong (lead with these in the pitch):
 
 - **The safety design is the product.** The key contract (`bindFields` -> `FieldRequest` -> `planWriteBack`) means the API never sees the page, selectors never leave the browser, an ambiguous or missing field is skipped rather than guessed, and a response for the wrong capture is rejected. Most "autofill" tools can't say this.
 - It never submits a form. A human always clicks Save.
-- No backend, no database. PHI exists only in the browser for the length of one operation. That is a big HIPAA-conversation simplifier.
+- No backend or database of its own. For fill-from-record, PHI exists only in the browser for the length of one operation. (Appointment sync is different: it sends visit details to `dr-app-api`, only when the operator clicks Send.) That is a big HIPAA-conversation simplifier.
 - Runtime capture, so it survives markup changes on EHR pages that expose no stable ids.
 
-What will hurt you in a pitch today:
+What will hurt you in a pitch today (this table was written before the fill engine, side panel and Settings were built; most rows are now closed, see section 9):
 
 | Gap | Why it matters | Where |
 |---|---|---|
 | **Nothing actually fills the form.** The last step is a stub, and `lastCapture` is `void`-ed. | The audience's first question is "show me it filling." | `content.ts:20`, `sendSchema.ts` |
 | The UI is a developer console: raw JSON preview and a "Send to API" button. | Reads as a prototype, not a product. Buyers don't think in JSON. | `popup/App.tsx` |
-| The third-party API doesn't exist, so a live demo can't depend on it. | A demo that depends on something you don't control is the way pitches fail. | `sendSchema.ts` |
+| The fill-from-record endpoint doesn't exist yet (planned in `dr-app-api`), so a live demo can't depend on it. | A demo that depends on something that isn't built is the way pitches fail. | `fetchValues.ts` |
 | One form, 14 fields, one host. Procedure codes table not covered. | Looks narrow. Needs a believable coverage story. | `examForm.config.ts` |
 | A popup closes the moment you click the page. | You can't review fills while the popup is open. | popup entrypoint |
 | No settings or API key page, no history, no errors a non-developer can act on. | Gaps in "who runs this in production" questions. | not built |
@@ -147,9 +147,11 @@ Be ready to answer "who maintains it when the EHR changes?" Runtime capture plus
 
 ## 9. Status (what is built vs planned)
 
-Built: capture, key binding, request builder, write-back planning, **fill engine** (`src/capture/applyWrites.ts`: no-overwrite, per-field status, undo), **demo data source** (`src/api/fetchValues.ts`), **side panel** (`entrypoints/sidepanel/`, opens from the toolbar icon and stays open) with a Fill tab (one click, per-field review, undo, "Demo data" badge) and an Activity tab, **PHI-free activity log** (`src/log/`: counts and timestamps only, local storage, CSV export, estimated time saved).
+Connections: appointment sync to `dr-app-api` is built (FrontDesk sign-in, `POST /api/patient-check-in/save`); fill-from-record is planned in `dr-app-api` and not built. Repo map: the workspace map, `docs/architecture.md` in the parent folder (`D:/dr-priya`).
 
-Not built yet: in-page pill, options page (API key, connection test), procedure-codes table, the real API adapter, branding assets (icons), local replica page for demos, admin kill switch and enterprise deployment.
+Built: capture, key binding, request builder, write-back planning, **fill engine** (`src/capture/applyWrites.ts`: no-overwrite, per-field status, undo), **demo data source and Live API client** (`src/api/fetchValues.ts`; the server side is not built), procedure-code rows (exam, fitting, procedure, PQRS: code, diagnosis pointers, modifiers), **side panel** (`entrypoints/sidepanel/`, opens from the toolbar icon and stays open) with a Fill tab (one click, per-field review, undo, "Demo data" badge), Appointments, Pending, Activity and Settings tabs (Settings holds the API key and Test connection), **PHI-free activity log** (`src/log/`: counts and timestamps only, local storage, CSV export, estimated time saved).
+
+Not built yet: in-page pill, extra Procedure/PQRS rows, the fill-from-record server endpoint, branding assets (icons), local replica page for demos, admin kill switch and enterprise deployment.
 
 ## 10. Things I still need from you
 

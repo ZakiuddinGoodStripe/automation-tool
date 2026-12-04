@@ -77,15 +77,15 @@ describe.skipIf(!base)('extension against a live dr-app-api', () => {
       'appointment.note': 'Reason: Annual exam\nVision: VSP X1',
     });
 
-    await markRequestScheduled(id, 'EHR-LIVE-1', d);
-    await markRequestScheduled(id, 'EHR-LIVE-1', d); // a lost reply can be retried
+    await markRequestScheduled(id, 'EHR-LIVE-1', mine!.appointment, d);
+    await markRequestScheduled(id, 'EHR-LIVE-1', mine!.appointment, d); // a lost reply can be retried
     expect((await listPendingRequests(d)).some((r) => r.id === id)).toBe(false);
-    await expect(markRequestScheduled(id, 'EHR-OTHER', d)).rejects.toThrow('not approved');
+    await expect(markRequestScheduled(id, 'EHR-OTHER', mine!.appointment, d)).rejects.toThrow('not approved');
   });
 
   it('reports a request the service does not have', async () => {
     const d = deps();
     await signIn(code, d);
-    await expect(markRequestScheduled('00000000-0000-0000-0000-000000000000', 'E', d)).rejects.toThrow('no longer has');
+    await expect(markRequestScheduled('00000000-0000-0000-0000-000000000000', 'E', { type: 'x', provider: 'x', date: '2026-01-01', startTime: '09:00', endTime: '09:30' }, d)).rejects.toThrow('no longer has');
   });
 });

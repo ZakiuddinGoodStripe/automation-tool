@@ -9,7 +9,7 @@ const ehrConfirmationPath = (id: string) => `/api/appointment-requests/${encodeU
 /**
  * What waits to be done in the EHR, by appointment day and time: bookings to create, visits to move, visits to cancel,
  * and visits whose Confirmation Status there must change.
- * Uses the same service and FrontDesk sign-in as the calendar sync.
+ * Uses the same service and Extension sign-in as the calendar sync.
  */
 export async function listPendingRequests(deps: SendDeps): Promise<PendingRequest[]> {
   const target = await prepare(deps);
@@ -26,22 +26,28 @@ export async function listPendingRequests(deps: SendDeps): Promise<PendingReques
 
 /**
  * Tells the service the request now exists in the EHR, under this EHR appointment id, and (for a new booking) which
- * Confirmation Status was ticked there. Safe to repeat.
+ * Confirmation Status was ticked there. `slot` is the request's appointment slot as the extension filled it. Safe to repeat.
  */
 export async function markRequestScheduled(
   id: string,
   externalAppointmentId: string,
+  slot: PendingRequest['appointment'],
   deps: SendDeps,
   confirmation?: 'not_confirmed' | 'confirmed',
 ): Promise<void> {
   const target = await prepare(deps);
   const res = await call(target, scheduledPath(id), deps, {
     method: 'POST',
-    body: { externalAppointmentId: externalAppointmentId.slice(0, 50), ...(confirmation ? { confirmation } : {}) },
+    body: {
+      externalAppointmentId: externalAppointmentId.slice(0, 50),
+      // Exactly as the extension read it, so the service can tell a slot staff changed meanwhile.
+      slot: { type: slot.type, provider: slot.provider, date: slot.date, startTime: slot.startTime, endTime: slot.endTime },
+      ...(confirmation ? { confirmation } : {}),
+    },
   });
   await rejectToken(res, deps);
   if (res.status === 404) throw new SendAppointmentsError('The service no longer has this request.');
-  if (res.status === 409) throw new SendAppointmentsError('The service says this request was changed (moved or cancelled) meanwhile. Press Refresh.');
+  if (res.status === 409) throw new SendAppointmentsError('The service says this request changed meanwhile. Press Refresh.');
   if (!res.ok) throw new SendAppointmentsError(`The service did not accept the update (HTTP ${res.status}). The Eyefinity appointment is saved; press the button again.`);
 }
 

@@ -92,6 +92,7 @@ function AppointmentsView({ settings }: { settings: Settings }) {
       const detail = [
         res.received !== null && `${res.received} received`,
         res.created !== null && `${res.created} accepted`,
+        res.removed != null && res.removed > 0 && `${res.removed} removed`,
         res.failed > 0 && `${res.failed} refused`,
         res.checkInIds.length > 0 && `check-in id ${res.checkInIds.slice(0, 5).join(', ')}`,
       ].filter(Boolean);

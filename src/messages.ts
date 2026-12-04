@@ -153,6 +153,8 @@ export interface MarkRequestScheduledRequest {
   type: 'MARK_REQUEST_SCHEDULED';
   id: string;
   externalAppointmentId: string;
+  /** The request's appointment slot as the extension filled it. */
+  slot: PendingRequest['appointment'];
   /** For a new booking: the Confirmation Status ticked in the EHR. */
   confirmation?: 'not_confirmed' | 'confirmed';
 }
@@ -165,7 +167,9 @@ export function isMarkRequestScheduledRequest(message: unknown): message is Mark
     message !== null &&
     (message as { type?: unknown }).type === 'MARK_REQUEST_SCHEDULED' &&
     typeof (message as { id?: unknown }).id === 'string' &&
-    typeof (message as { externalAppointmentId?: unknown }).externalAppointmentId === 'string'
+    typeof (message as { externalAppointmentId?: unknown }).externalAppointmentId === 'string' &&
+    typeof (message as { slot?: unknown }).slot === 'object' &&
+    (message as { slot?: unknown }).slot !== null
   );
 }
 

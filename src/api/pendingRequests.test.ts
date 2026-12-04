@@ -42,17 +42,19 @@ describe('listPendingRequests', () => {
 });
 
 describe('markRequestScheduled', () => {
-  it('posts the EHR id to the request', async () => {
+  const slot = { type: 'Exam', provider: 'Dr. P', date: '2026-12-05', startTime: '10:00', endTime: '10:30' };
+
+  it('posts the EHR id and the slot to the request', async () => {
     const f = vi.fn(async () => json({}));
-    await markRequestScheduled('a b', 'E9', deps(f));
+    await markRequestScheduled('a b', 'E9', slot, deps(f));
     const [url, init] = f.mock.calls[0] as unknown as [string, RequestInit];
     expect(url).toBe('https://svc.example/api/appointment-requests/a%20b/scheduled');
-    expect(JSON.parse(String(init.body))).toEqual({ externalAppointmentId: 'E9' });
+    expect(JSON.parse(String(init.body))).toEqual({ externalAppointmentId: 'E9', slot });
   });
 
   it('explains 404 and 409', async () => {
-    await expect(markRequestScheduled('x', 'E', deps(async () => json({}, 404)))).rejects.toThrow('no longer has');
-    await expect(markRequestScheduled('x', 'E', deps(async () => json({}, 409)))).rejects.toThrow('changed');
+    await expect(markRequestScheduled('x', 'E', slot, deps(async () => json({}, 404)))).rejects.toThrow('no longer has');
+    await expect(markRequestScheduled('x', 'E', slot, deps(async () => json({}, 409)))).rejects.toThrow('changed');
   });
 });
 

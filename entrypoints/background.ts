@@ -3,6 +3,9 @@ import { listPendingRequests, markEhrConfirmation, markRequestCancelled, markReq
 import { fetchEyefinityLogin } from '../src/api/eyefinityLogin';
 import { loadSettings } from '../src/settings/settingsStore';
 import { createRunner, findEyefinityTab } from '../src/ehrRunner/runner';
+import { runCalendarSync } from '../src/ehrRunner/calendarSync';
+import { STAGES_KEY } from '../src/ehrRunner/runState';
+import type { FetchAppointmentsResponse } from '../src/messages';
 import {
   isMarkRequestCancelledRequest,
   isReadEhrDayRequest,
@@ -59,7 +62,22 @@ const sendDeps: SendDeps = {
 };
 
 // Does each request's Eyefinity task, one at a time, with or without the side panel.
-const runner = createRunner(sendDeps);
+const SYNC_ALARM = 'calendar-sync';
+const runner = createRunner(sendDeps, (watching) =>
+  runCalendarSync(
+    {
+      loadSettings,
+      isSignedIn: async () => Boolean(await sendDeps.getToken()),
+      findEyefinityTab,
+      readStages: async () => ((await browser.storage.local.get(STAGES_KEY))[STAGES_KEY] ?? {}) as Record<string, { at: number }>,
+      readAppointments: async (tabId, from, to) =>
+        (await browser.tabs.sendMessage(tabId, { type: 'FETCH_APPOINTMENTS', from, to })) as FetchAppointmentsResponse | undefined,
+      send: (payload) => sendAppointments(payload, sendDeps),
+      now: () => new Date(),
+    },
+    watching,
+  ),
+);
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -84,6 +102,13 @@ export default defineBackground(() => {
     if (command === 'next-step') browser.runtime.sendMessage({ type: 'SHORTCUT_NEXT' }).catch(() => undefined); // no panel open: nothing to do
   });
 
+  // Keeps the server's copy of the Eyefinity calendar current: every 5 minutes, as a job in the runner's queue.
+  // Creating an alarm with the same name replaces it, so this is safe on every start.
+  browser.alarms.create(SYNC_ALARM, { periodInMinutes: 5, delayInMinutes: 1 });
+  browser.alarms.onAlarm.addListener((alarm) => {
+    if (alarm.name === SYNC_ALARM) void runner.enqueueSync();
+  });
+
   runner.resume(); // the background restarted: carry on with anything left waiting
 
   browser.runtime.onMessage.addListener((message, _sender, sendResponse) => {
@@ -103,7 +128,7 @@ export default defineBackground(() => {
       // From the web app: the desk just booked (or confirmed) this. The runner does it in the open Eyefinity tab now,
       // panel open or not, then shows the web app's tab again.
       (async (): Promise<BookInEhrResponse> => {
-        if (!(await sendDeps.getToken())) return { ok: false, error: 'ChartFill is signed out. Open ChartFill and sign in with the front-desk code.' };
+        if (!(await sendDeps.getToken())) return { ok: false, error: "ChartFill is signed out. Open ChartFill and sign in with the extension's code." };
         if (!(await findEyefinityTab())) return { ok: false, error: 'Eyefinity is not open in this browser. Open Appointments > Calendar there.' };
         await runner.enqueue(message.id, { returnTabId: _sender.tab?.id });
         return { ok: true };
@@ -249,7 +274,7 @@ export default defineBackground(() => {
     if (isMarkRequestScheduledRequest(message)) {
       (async (): Promise<MarkRequestScheduledResponse> => {
         try {
-          await markRequestScheduled(message.id, message.externalAppointmentId, sendDeps, message.confirmation);
+          await markRequestScheduled(message.id, message.externalAppointmentId, message.slot, sendDeps, message.confirmation);
           return { ok: true };
         } catch (error) {
           return { ok: false, error: errorMessage(error) };

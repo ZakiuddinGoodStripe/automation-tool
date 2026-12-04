@@ -127,7 +127,7 @@ function AppointmentsSettings({ settings, onSaved }: Props) {
           <span>Front-desk code</span>
           <input
             type="password"
-            placeholder={signedIn ? 'Type to sign in again' : 'Enter the front-desk code'}
+            placeholder={signedIn ? 'Type to sign in again' : "Enter the extension's code"}
             value={code}
             onChange={(e) => setCode(e.target.value)}
             onKeyDown={(e) => e.key === 'Enter' && !busy && !dirty && settings.appointmentsUrl && code && void signIn()}

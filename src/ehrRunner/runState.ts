@@ -13,11 +13,16 @@ export type RunState = {
   /** Why a request stopped and what a person has to do; cleared when it runs again. */
   notes: Record<string, Note>;
   reports: Record<string, FillReport>;
-  /** Waiting for the operator to save an Add New Patient form; the queue waits too. */
-  watching: string | null;
+  /** Waiting for the operator to save an Add New Patient form (request, its tab, give up at `until`); the queue waits too. */
+  watching: { id: string; tabId: number; until: number } | null;
+  /** The last automatic calendar sync that sent or failed (a skipped turn leaves it as it was). */
+  lastSync: { at: number; ok: boolean; text?: string } | null;
 };
 export const RUN_STATE_KEY = 'chartfill.runState';
-export const EMPTY_RUN_STATE: RunState = { queue: [], busy: null, notes: {}, reports: {}, watching: null };
+export const EMPTY_RUN_STATE: RunState = { queue: [], busy: null, notes: {}, reports: {}, watching: null, lastSync: null };
+
+/** The queue's id for the automatic calendar sync. Not a request: it never shows as a task. */
+export const SYNC_JOB = 'calendar-sync';
 
 /**
  * How far a booking got, kept across restarts (ids and times only, no patient data). `before` is the patient's
@@ -27,10 +32,16 @@ export const EMPTY_RUN_STATE: RunState = { queue: [], busy: null, notes: {}, rep
 export type Stage = { before: string[]; step: 'opened' | 'patient' | 'filled'; at: number };
 export const STAGES_KEY = 'chartfill.pendingStages';
 
-/** Set by the panel's calendar sync while it reads Eyefinity (a timestamp), so the runner waits; 0 when idle. */
-export const SYNCING_KEY = 'chartfill.syncingAt';
-/** A sync older than this is taken as dead (the panel closed mid-read). */
-export const SYNC_STALE_MS = 2 * 60_000;
+/**
+ * The state after the background was stopped mid-run: the busy request goes first in the queue again, and a watch on
+ * an open patient form is kept until it runs out, so the queue does not fill that form with someone else.
+ */
+export function restoreRunState(kept: RunState, now: number): RunState {
+  const queue = kept.busy ? [kept.busy.id, ...kept.queue.filter((x) => x !== kept.busy!.id)] : kept.queue;
+  const w = kept.watching as unknown;
+  const alive = typeof w === 'object' && w !== null && typeof (w as { until?: unknown }).until === 'number' && (w as { until: number }).until > now;
+  return { ...kept, queue, busy: null, watching: alive ? kept.watching : null };
+}
 
 export async function readRunState(): Promise<RunState> {
   const s = (await browser.storage.session.get(RUN_STATE_KEY))[RUN_STATE_KEY] as RunState | undefined;

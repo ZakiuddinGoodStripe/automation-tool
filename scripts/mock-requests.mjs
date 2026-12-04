@@ -1,6 +1,6 @@
 // A stand-in for dr-app-api's appointment-request endpoints, so the Pending tab can be demoed before they exist.
 // Contract: appointment-web/src/api/contract.ts. Run: npm run mock-requests   (http://localhost:8788)
-// Settings > Appointments service: URL http://localhost:8788, FrontDesk code: demo-code.
+// Settings > Appointments service: URL http://localhost:8788, extension code: demo-code.
 // Starts with one approved request. POST /dev/reset restores it.
 import { createServer } from 'node:http';
 
@@ -51,7 +51,7 @@ createServer(async (req, res) => {
   }
   if (req.method === 'POST' && url.pathname === '/api/auth/login') {
     const b = await readBody(req);
-    return b.role === 'FrontDesk' && b.code === CODE ? send(res, 200, { token: TOKEN }) : send(res, 401, { error: 'bad_code' });
+    return b.role === 'Extension' && b.code === CODE ? send(res, 200, { token: TOKEN }) : send(res, 401, { error: 'bad_code' });
   }
   if (req.headers.authorization !== `Bearer ${TOKEN}`) return send(res, 401, { error: 'unauthorized' });
 

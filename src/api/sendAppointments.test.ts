@@ -17,7 +17,8 @@ function json(body: unknown, status = 200): Response {
 }
 const options = { lstPaymentMode: [{ text: 'Cash', value: 'Cash' }, { text: 'Insurance', value: 'Insurance' }] };
 const okFetch = (async (u: string) =>
-  u.endsWith('static-options') ? json(options) : json({ objResponse: true, objResponsePatientCheckIn: 5 })) as unknown as typeof fetch;
+  u.endsWith('static-options') ? json(options) : json({ received: 1, saved: 1, removed: 0, failed: 0, checkInIds: [5] })) as unknown as typeof fetch;
+const syncAnswer = (over: Record<string, unknown> = {}) => ({ received: 0, saved: 0, removed: 0, failed: 0, checkInIds: [], ...over });
 
 /** The token store is in memory; `store.token` shows what the code kept. Signed in by default. */
 function deps(over: Partial<SendDeps> & { settings?: Settings; token?: string | null } = {}): SendDeps & { store: { token: string | null } } {
@@ -50,8 +51,9 @@ describe('mapping', () => {
     expect(toCheckIn(appt(), 'Cash')).toMatchObject({
       patientCheckInId: 0, checkInDate: '2026-11-03', checkInTime: '14:30', appointmentTime: '14:30',
       firstName: 'Jane', lastName: 'Doe', externalAppointmentId: '1', endTime: '15:00', appointmentType: 'Comprehensive Exam',
-      paymentMode: 'Cash', status: 'Confirmed',
+      paymentMode: 'Cash',
     });
+    expect(toCheckIn(appt(), 'Cash')).not.toHaveProperty('status');
   });
   it('sends insurance and note only when present', () => {
     const none = toCheckIn(appt({ medicalInsurance: 'No Insurance Selected', visionInsurance: null, note: null }), 'Cash');
@@ -69,41 +71,50 @@ describe('mapping', () => {
 });
 
 describe('sendAppointments', () => {
-  it('posts one check-in per appointment with the bearer token, no cookies and no redirects', async () => {
-    const spy = vi.fn(okFetch as unknown as (u: string, i: RequestInit) => Promise<Response>);
+  it('posts the whole read in one sync call with the bearer token, no cookies and no redirects', async () => {
+    const spy = vi.fn((async (u: string) =>
+      u.endsWith('static-options') ? json(options) : json(syncAnswer({ received: 2, saved: 2, removed: 1, checkInIds: [5, 6] }))) as unknown as (u: string, i: RequestInit) => Promise<Response>);
     const out = await sendAppointments(
       payload([appt(), appt({ appointmentId: '2', medicalInsurance: 'Aetna' })]),
       deps({ fetch: spy as unknown as typeof fetch }),
     );
-    expect(out).toMatchObject({ received: 2, created: 2, failed: 0 });
+    expect(out).toMatchObject({ received: 2, created: 2, removed: 1, failed: 0, updated: null, checkInIds: [5, 6] });
 
     const posts = spy.mock.calls.filter(([, i]) => i.method === 'POST');
-    expect(posts).toHaveLength(2);
+    expect(posts).toHaveLength(1);
     const [url, init] = posts[0]!;
-    expect(url).toBe('https://svc.example/api/patient-check-in/save');
+    expect(url).toBe('https://svc.example/api/patient-check-in/sync');
     expect(init.credentials).toBe('omit');
     expect(init.redirect).toBe('error');
     expect(init.headers).toMatchObject({ Authorization: 'Bearer tok-123' });
     expect(init.headers).not.toHaveProperty('X-Validate-Key');
-    expect(JSON.parse(String(posts[1]![1].body)).paymentMode).toBe('Insurance');
+    const body = JSON.parse(String(init.body));
+    expect(body).toMatchObject({ from: '2026-11-01', to: '2026-11-07' });
+    expect(body.appointments).toHaveLength(2);
+    expect(body.appointments[0]).toMatchObject({ externalAppointmentId: '1', paymentMode: 'Cash' });
+    expect(body.appointments[1]).toMatchObject({ externalAppointmentId: '2', paymentMode: 'Insurance' });
   });
 
-  it('counts refused appointments and still sends the rest', async () => {
-    let n = 0;
+  it('reports refused appointments from the answer', async () => {
     const f = (async (u: string) =>
-      u.endsWith('static-options') ? json(options) : n++ === 0 ? json({ title: 'bad' }, 400) : json({ objResponse: true })) as unknown as typeof fetch;
-    expect(await sendAppointments(payload([appt(), appt({ appointmentId: '2' })]), deps({ fetch: f }))).toMatchObject({ created: 1, failed: 1 });
+      u.endsWith('static-options') ? json(options) : json(syncAnswer({ received: 2, saved: 1, failed: 1, checkInIds: [5] }))) as unknown as typeof fetch;
+    expect(await sendAppointments(payload([appt(), appt({ appointmentId: '2' })]), deps({ fetch: f }))).toMatchObject({ received: 2, created: 1, failed: 1 });
   });
 
   it('fails when every appointment is refused', async () => {
-    const f = (async (u: string) => (u.endsWith('static-options') ? json(options) : json({ objResponse: false }))) as unknown as typeof fetch;
+    const f = (async (u: string) =>
+      u.endsWith('static-options') ? json(options) : json(syncAnswer({ received: 1, failed: 1 }))) as unknown as typeof fetch;
     expect(await failure(sendAppointments(payload([appt()]), deps({ fetch: f })))).toMatch(/refused all 1/);
   });
 
-  it('sends nothing for an empty export', async () => {
-    const spy = vi.fn();
-    expect(await sendAppointments(payload([]), deps({ fetch: spy as unknown as typeof fetch }))).toMatchObject({ received: 0, created: 0 });
-    expect(spy).not.toHaveBeenCalled();
+  it('still sends an empty read, because it means everything in the range was cancelled', async () => {
+    const spy = vi.fn(async (_u: string, _i: RequestInit) => json(syncAnswer({ removed: 3 })));
+    const out = await sendAppointments(payload([]), deps({ fetch: spy as unknown as typeof fetch }));
+    expect(out).toMatchObject({ received: 0, created: 0, removed: 3, failed: 0 });
+    expect(spy).toHaveBeenCalledTimes(1);
+    const [url, init] = spy.mock.calls[0]!;
+    expect(url).toBe('https://svc.example/api/patient-check-in/sync');
+    expect(JSON.parse(String(init.body))).toEqual({ from: '2026-11-01', to: '2026-11-07', appointments: [] });
   });
 
   it('refuses before any request when the URL, sign-in or permission is missing', async () => {
@@ -156,6 +167,10 @@ describe('patient details in the check-in', () => {
   it('sends the EHR patient record when it was read', () => {
     expect(toCheckIn(appt({ patient }), 'Cash')).toMatchObject(patient);
   });
+  it('cuts the phone to the first 25 characters, like the other text fields', () => {
+    const phone = '1234567890123456789012345678XY';
+    expect(toCheckIn(appt({ patient: { ...patient, phone } }), 'Cash').phone).toBe(phone.slice(0, 25));
+  });
   it('omits them when the record could not be read, so the service keeps what it has', () => {
     const c = toCheckIn(appt(), 'Cash');
     for (const k of ['dateOfBirth', 'gender', 'phone', 'email', 'address', 'city', 'state', 'zip'] as const) expect(c[k]).toBeUndefined();
@@ -166,14 +181,14 @@ describe('signIn', () => {
   const login = (status: number, body: unknown = { token: 'new-tok', expiresAt: '2026-11-17T04:12:00Z' }) =>
     vi.fn(async (_u: string, _i: RequestInit) => json(body, status));
 
-  it('posts the FrontDesk role and code without a token, and keeps the returned token', async () => {
+  it('posts the Extension role and code without a token, and keeps the returned token', async () => {
     const spy = login(200);
     const d = deps({ token: null, fetch: spy as unknown as typeof fetch });
     await signIn('the-code', d);
     const [url, init] = spy.mock.calls[0]!;
     expect(url).toBe('https://svc.example/api/auth/login');
     expect(init.method).toBe('POST');
-    expect(JSON.parse(String(init.body))).toEqual({ role: 'FrontDesk', code: 'the-code' });
+    expect(JSON.parse(String(init.body))).toEqual({ role: 'Extension', code: 'the-code' });
     expect(init.headers).not.toHaveProperty('Authorization');
     expect(d.store.token).toBe('new-tok');
   });

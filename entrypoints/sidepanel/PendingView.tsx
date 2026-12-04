@@ -3,12 +3,11 @@ import type { CheckCalendarResponse, FetchPendingRequestsResponse } from '@/src/
 import { isShortcutMessage } from '@/src/messages';
 import { taskKind, toConfirmationLabel, toEhrTime, type PendingRequest } from '@/src/appointments/pendingRequests';
 import { nextLabel } from '@/src/ehrRunner/runner';
-import { EMPTY_RUN_STATE, readRunState, RUN_STATE_KEY, STAGES_KEY, type RunState, type Stage } from '@/src/ehrRunner/runState';
+import { EMPTY_RUN_STATE, readRunState, RUN_STATE_KEY, STAGES_KEY, SYNC_JOB, type RunState, type Stage } from '@/src/ehrRunner/runState';
 import type { Settings } from '@/src/settings/settings';
 import { FieldReport } from './ResultRow';
 import { showEyefinity, type Connection } from './connection';
 import { Chip, Icon, Keys } from './ui';
-import { useSyncing } from './syncGate';
 
 async function getActiveTabId(): Promise<number> {
   const [tab] = await browser.tabs.query({ active: true, currentWindow: true });
@@ -69,7 +68,7 @@ function Progress({ stage }: { stage: Stage | undefined }) {
 function Checklist({ conn, onSettings }: { conn: Connection; onSettings: () => void }) {
   const items = [
     { done: conn.server, what: 'Connect the server', fix: 'Open Settings', act: onSettings },
-    { done: conn.signedIn, what: 'Sign in with the front-desk code', fix: 'Open Settings', act: onSettings },
+    { done: conn.signedIn, what: "Sign in with the extension's code", fix: 'Open Settings', act: onSettings },
     { done: conn.eyefinity === 'calendar', what: 'Open Appointments > Calendar in Eyefinity', fix: conn.eyefinity === 'closed' ? 'Open Eyefinity' : 'Show Eyefinity', act: () => void showEyefinity(conn.eyefinityTabId) },
   ];
   return (
@@ -99,7 +98,6 @@ function PendingView({ settings, conn, onCount, onSettings }: { settings: Settin
   const [loading, setLoading] = useState(false);
   const [pageProblems, setPageProblems] = useState<string[]>([]);
   const [currentId, setCurrentId] = useState<string | null>(null);
-  const syncing = useSyncing(); // the calendar is being read for the server: wait a moment before touching it
   const [pickedDay, setPickedDay] = useState<string | null>(null); // the day the desk chose; else the default
   // The background runner does the work in Eyefinity (panel open or not); this shows what it is doing.
   const [run, setRun] = useState<RunState>(EMPTY_RUN_STATE);
@@ -191,7 +189,7 @@ function PendingView({ settings, conn, onCount, onSettings }: { settings: Settin
   // A run started: show its day and card. A run ended: reload the list (done ones drop off).
   const lastBusy = useRef<string | null>(null);
   useEffect(() => {
-    if (busyId && busyId !== lastBusy.current) {
+    if (busyId && busyId !== SYNC_JOB && busyId !== lastBusy.current) {
       setCurrentId(busyId);
       const r = requests?.find((x) => x.id === busyId);
       if (r) setPickedDay(r.appointment.date);
@@ -206,7 +204,7 @@ function PendingView({ settings, conn, onCount, onSettings }: { settings: Settin
   const runRef = useRef<() => void>(() => undefined);
   runRef.current = () => {
     const r = requests?.find((x) => x.id === currentId);
-    if (r && !busyId && !syncing) start(r);
+    if (r && !busyId) start(r);
   };
   useEffect(() => {
     const onMessage = (m: unknown) => {
@@ -233,7 +231,7 @@ function PendingView({ settings, conn, onCount, onSettings }: { settings: Settin
       <div className="state-box">
         <Icon name="lock" size={24} />
         <h2>{configured ? 'Signed out' : 'No server set'}</h2>
-        <p>{configured ? 'Sign in with the front-desk code to see the appointments waiting for Eyefinity.' : 'Add the server address in Settings, then sign in.'}</p>
+        <p>{configured ? "Sign in with the extension's code to see the appointments waiting for Eyefinity." : 'Add the server address in Settings, then sign in.'}</p>
         <button className="primary" onClick={onSettings}>{configured ? 'Sign in' : 'Open Settings'}</button>
       </div>
     );
@@ -326,7 +324,7 @@ function PendingView({ settings, conn, onCount, onSettings }: { settings: Settin
                   {kind === 'cancel_in_ehr' && <div className="hint">Cancelled by the desk. Cancel it in Eyefinity, then confirm.</div>}
                   {kind === 'confirm_in_ehr' && <div className="hint">The desk set this visit {toConfirmationLabel(r)}. Eyefinity still shows the other status.</div>}
                   <div className="row">
-                    <button className="primary" disabled={busyId !== null || syncing} onClick={() => start(r)}>{syncing ? 'Syncing the calendar…' : nextLabel(r, stage)}</button>
+                    <button className="primary" disabled={busyId !== null} onClick={() => start(r)}>{nextLabel(r, stage)}</button>
                     {note?.kind === 'refill' && (
                       <button disabled={busyId !== null} onClick={() => start(r, true)}>
                         Fill again
@@ -341,7 +339,7 @@ function PendingView({ settings, conn, onCount, onSettings }: { settings: Settin
                     </p>
                   )}
                   {queued && !busy && <p className="hint">Waiting its turn in Eyefinity…</p>}
-                  {run.watching === r.id && <p className="hint">Waiting for the new patient to be saved in Eyefinity; then ChartFill fills the appointment.</p>}
+                  {run.watching?.id === r.id && <p className="hint">Waiting for the new patient to be saved in Eyefinity; then ChartFill fills the appointment.</p>}
                   {note && (
                     <p className={note.kind === 'info' ? 'hint' : 'error'} role={note.kind === 'info' ? undefined : 'alert'}>
                       {note.kind !== 'info' && <Icon name="alert" size={18} />}

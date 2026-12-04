@@ -6,7 +6,8 @@ export default defineConfig({
   manifest: {
     name: 'ChartFill',
     // storage: settings, booking progress and the sign-in token. sidePanel: the panel that stays open beside Eyefinity.
-    permissions: ['storage', 'sidePanel'],
+    // alarms: the background's 5-minute calendar sync.
+    permissions: ['storage', 'sidePanel', 'alarms'],
     // The server's host is unknown until it is configured, so access is requested at runtime for
     // that one host when the operator saves it in Settings, never granted up front.
     // Fixed, never configurable: lets the background find the open Eyefinity tab to search through (web app patient lookup).

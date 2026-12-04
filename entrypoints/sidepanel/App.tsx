@@ -6,7 +6,7 @@ import PendingView from './PendingView';
 import { BrandMark } from './BrandMark';
 import AppointmentsSettings from './AppointmentsSettings';
 import { showEyefinity, useConnection, type Connection } from './connection';
-import { useAutoSync, type SyncStatus } from './useAutoSync';
+import { EMPTY_RUN_STATE, readRunState, RUN_STATE_KEY, type RunState } from '@/src/ehrRunner/runState';
 import { Icon } from './ui';
 import './App.css';
 
@@ -21,7 +21,16 @@ function App() {
   const [pendingCount, setPendingCount] = useState<number | null>(null);
   const [settings, setSettings] = useState<Settings>(DEFAULT_SETTINGS);
   const conn = useConnection(settings);
-  const sync = useAutoSync(conn, settings);
+  // The background syncs the calendar; the panel only shows how the last one went.
+  const [sync, setSync] = useState<RunState['lastSync']>(null);
+  useEffect(() => {
+    void readRunState().then((r) => setSync(r.lastSync));
+    const onChange = (changes: Record<string, { newValue?: unknown }>, area: string) => {
+      if (area === 'session' && changes[RUN_STATE_KEY]) setSync(({ ...EMPTY_RUN_STATE, ...(changes[RUN_STATE_KEY].newValue as RunState | undefined) }).lastSync);
+    };
+    browser.storage.onChanged.addListener(onChange);
+    return () => browser.storage.onChanged.removeListener(onChange);
+  }, []);
 
   useEffect(() => {
     loadSettings().then((s) => setSettings(s)).catch(() => undefined);
@@ -70,7 +79,7 @@ function App() {
 }
 
 /** One line under the name: all is well, or the first thing missing and the button that fixes it. */
-function ConnectionLine({ conn, sync, onSettings }: { conn: Connection; sync: SyncStatus; onSettings: () => void }) {
+function ConnectionLine({ conn, sync, onSettings }: { conn: Connection; sync: RunState['lastSync']; onSettings: () => void }) {
   const problem: { text: string; fix: string; act: () => void } | null = !conn.server
     ? { text: 'No server set', fix: 'Set up', act: onSettings }
     : !conn.signedIn
@@ -91,8 +100,8 @@ function ConnectionLine({ conn, sync, onSettings }: { conn: Connection; sync: Sy
       ) : (
         <>
           <span className="state good"><Icon name="check-circle" size={15} />Eyefinity connected · Signed in</span>
-          {sync.kind === 'ok' && <span className="sync">Calendar synced {new Date(sync.at).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })}</span>}
-          {sync.kind === 'failed' && <span className="state warn" title={sync.text}><Icon name="alert" size={15} />Calendar not synced</span>}
+          {sync?.ok && <span className="sync">Calendar synced {new Date(sync.at).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })}</span>}
+          {sync && !sync.ok && <span className="state warn" title={sync.text}><Icon name="alert" size={15} />Calendar not synced</span>}
         </>
       )}
     </p>

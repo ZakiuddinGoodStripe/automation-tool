@@ -22,8 +22,10 @@ export interface SendAppointmentsResult {
   received: number | null;
   /** Check-ins the service accepted. */
   created: number | null;
-  /** Always null: the service has no separate "updated" answer for a new check-in. */
+  /** Always null: the service does not split saved check-ins into new and updated. */
   updated: number | null;
+  /** Scheduled visits in the range that the read no longer had, which the service removed. Null when not a sync. */
+  removed?: number | null;
   /** Appointments the service refused. */
   failed: number;
   /** Ids the service gave the saved check-ins; look one up with GET /api/patient-check-in/{id}. */
@@ -35,7 +37,7 @@ const hasInsurance = (v: string | null): boolean => Boolean(v && v.trim() && !/^
 
 const DEFAULT_TIMEOUT_MS = 30_000;
 const LOGIN_PATH = '/api/auth/login';
-/** chrome.storage.session key for the FrontDesk session token: cleared when the browser closes, never written to disk. */
+/** chrome.storage.session key for the session token: cleared when the browser closes, never written to disk. */
 export const TOKEN_KEY = 'appointmentsToken';
 
 /** FetchDeps plus the session token, which lives in storage the background worker and side panel can reach but pages cannot. */
@@ -44,7 +46,7 @@ export interface SendDeps extends FetchDeps {
   /** null clears it. */
   setToken(token: string | null): Promise<void>;
 }
-const SAVE_PATH = '/api/patient-check-in/save';
+const SYNC_PATH = '/api/patient-check-in/sync';
 const OPTIONS_PATH = '/api/patient-check-in/static-options';
 
 interface TextValue {
@@ -77,7 +79,6 @@ export interface CheckInPayload {
   state?: string;
   zip?: string;
   paymentMode: string;
-  status: string;
   serviceAmount: 0;
   manualAdjustmentAmount: 0;
   paidAmount: 0;
@@ -108,7 +109,7 @@ export function toCheckIn(a: Appointment, paymentMode: string): CheckInPayload {
     medicalInsurance: a.medicalInsurance?.slice(0, 100) || undefined,
     note: a.note || undefined,
     email: a.patient?.email || undefined,
-    phone: a.patient?.phone || undefined,
+    phone: a.patient?.phone?.slice(0, 25) || undefined,
     dateOfBirth: a.patient?.dateOfBirth || undefined,
     gender: a.patient?.gender || undefined,
     address: a.patient?.address || undefined,
@@ -116,7 +117,6 @@ export function toCheckIn(a: Appointment, paymentMode: string): CheckInPayload {
     state: a.patient?.state || undefined,
     zip: a.patient?.zip || undefined,
     paymentMode: paymentMode.slice(0, 25),
-    status: (a.status[0] ?? 'Scheduled').slice(0, 25),
     serviceAmount: 0,
     manualAdjustmentAmount: 0,
     paidAmount: 0,
@@ -194,10 +194,10 @@ export async function rejectToken(res: Response, deps: SendDeps): Promise<void> 
   if (res.status === 403) throw new SendAppointmentsError('The appointments service refused this sign-in (HTTP 403).');
 }
 
-/** Signs in as FrontDesk with the operator's code and keeps the session token. The code is not stored. */
+/** Signs in as the Extension role with the operator's code and keeps the session token. The code is not stored. */
 export async function signIn(code: string, deps: SendDeps): Promise<void> {
   const base = await prepareBase(deps);
-  const res = await call({ base }, LOGIN_PATH, deps, { method: 'POST', body: { role: 'FrontDesk', code } });
+  const res = await call({ base }, LOGIN_PATH, deps, { method: 'POST', body: { role: 'Extension', code } });
   if (res.status === 401) throw new SendAppointmentsError('Wrong code, or sign-in is locked for a few minutes after too many tries.');
   if (res.status === 429) throw new SendAppointmentsError('Too many sign-in attempts. Wait a minute and try again.');
   if (!res.ok) throw new SendAppointmentsError(`The appointments service could not sign you in (HTTP ${res.status}).`);
@@ -224,46 +224,49 @@ async function loadPaymentModes(target: Target, deps: SendDeps): Promise<TextVal
 }
 
 /**
- * Sends each appointment as one patient check-in. A refused appointment is counted and the rest still go;
- * an expired sign-in stops everything. Runs in the background worker only, so the token never reaches the page.
+ * Sends the whole calendar read in one call. The service treats the range as complete: scheduled visits in it that are
+ * missing from the read are removed, so an empty read is sent too and callers must never pass a partial one.
+ * Runs in the background worker only, so the token never reaches the page.
  */
 export async function sendAppointments(payload: AppointmentExport, deps: SendDeps): Promise<SendAppointmentsResult> {
   const target = await prepare(deps);
   const started = Date.now();
-  if (payload.appointments.length === 0) {
-    return { status: 200, ms: 0, received: 0, created: 0, updated: null, failed: 0, checkInIds: [] };
+  const modes = payload.appointments.length > 0 ? await loadPaymentModes(target, deps) : [];
+  const body = {
+    from: payload.from,
+    to: payload.to,
+    appointments: payload.appointments.map((a) =>
+      toCheckIn(a, pickPaymentMode(modes, hasInsurance(a.medicalInsurance) || hasInsurance(a.visionInsurance))),
+    ),
+  };
+  const res = await call(target, SYNC_PATH, deps, { method: 'POST', body });
+  await rejectToken(res, deps);
+  if (!res.ok) {
+    throw new SendAppointmentsError(`The appointments service reported an error (HTTP ${res.status}). Nothing is confirmed as received; you can send again.`);
   }
-
-  const modes = await loadPaymentModes(target, deps);
-  let created = 0;
-  let failed = 0;
-  const checkInIds: number[] = [];
-  let status = 200;
-  for (const a of payload.appointments) {
-    const insured = hasInsurance(a.medicalInsurance) || hasInsurance(a.visionInsurance);
-    const res = await call(target, SAVE_PATH, deps, { method: 'POST', body: toCheckIn(a, pickPaymentMode(modes, insured)) });
-    await rejectToken(res, deps);
-    status = res.status;
-    if (res.status >= 500 && created === 0 && failed === 0) {
-      throw new SendAppointmentsError(`The appointments service reported an error (HTTP ${res.status}). Nothing is confirmed as received; you can send again.`);
-    }
-    let accepted = res.ok;
-    if (accepted) {
-      try {
-        const body = (await res.json()) as { objResponse?: unknown; objResponsePatientCheckIn?: unknown };
-        accepted = body.objResponse === true;
-        if (accepted && typeof body.objResponsePatientCheckIn === 'number') checkInIds.push(body.objResponsePatientCheckIn);
-      } catch {
-        accepted = false;
-      }
-    }
-    if (accepted) created += 1;
-    else failed += 1;
+  let answer: { received?: unknown; saved?: unknown; removed?: unknown; failed?: unknown; checkInIds?: unknown };
+  try {
+    answer = (await res.json()) as typeof answer;
+  } catch {
+    answer = {};
   }
-  if (created === 0) {
-    throw new SendAppointmentsError(`The appointments service refused all ${failed} appointment(s) (last HTTP ${status}).`);
+  const count = (v: unknown) => (typeof v === 'number' ? v : 0);
+  const saved = count(answer.saved);
+  const failed = count(answer.failed);
+  if (payload.appointments.length > 0 && saved === 0 && failed > 0) {
+    throw new SendAppointmentsError(`The appointments service refused all ${failed} appointment(s) (HTTP ${res.status}).`);
   }
-  return { status, ms: Date.now() - started, received: payload.appointments.length, created, updated: null, failed, checkInIds };
+  const checkInIds = Array.isArray(answer.checkInIds) ? answer.checkInIds.filter((n): n is number => typeof n === 'number') : [];
+  return {
+    status: res.status,
+    ms: Date.now() - started,
+    received: count(answer.received),
+    created: saved,
+    updated: null,
+    removed: count(answer.removed),
+    failed,
+    checkInIds,
+  };
 }
 
 /** Checks URL, sign-in and permission end to end with a read-only call: no patient data is sent and nothing is created. */

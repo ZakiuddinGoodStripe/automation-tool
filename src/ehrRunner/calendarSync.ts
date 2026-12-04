@@ -1,0 +1,48 @@
+import type { FetchAppointmentsResponse } from '../messages';
+import { buildExport, toDateKey, type AppointmentExport } from '../appointments/appointments';
+import type { Settings } from '../settings/settings';
+
+const DAYS_AHEAD = 6; // today and the next six days
+const RECENT_MS = 30 * 60_000;
+
+/** What a sync turn did. `skipped` is not a failure: nothing was read or sent, and the next turn tries again. */
+export type SyncOutcome = { kind: 'sent' } | { kind: 'skipped'; reason: string } | { kind: 'failed'; text: string };
+
+/** Everything that touches the browser or the server, injected so the decision logic is testable. */
+export interface CalendarSyncDeps {
+  loadSettings(): Promise<Settings>;
+  isSignedIn(): Promise<boolean>;
+  findEyefinityTab(): Promise<{ id: number } | null>;
+  /** The saved booking stages (`STAGES_KEY`): a booking is mid-way when one was touched in the last half hour. */
+  readStages(): Promise<Record<string, { at: number }>>;
+  readAppointments(tabId: number, from: string, to: string): Promise<FetchAppointmentsResponse | undefined>;
+  send(payload: AppointmentExport): Promise<unknown>;
+  now(): Date;
+}
+
+/**
+ * Reads today and the next six days from the open Eyefinity calendar and sends them to the server (which updates a visit
+ * it already has). Runs as a job in the runner's queue, so it never overlaps a booking task. It skips without reading
+ * while a booking is mid-way, and never sends a partial read: the server would take the missing days for cancellations.
+ * `watching`: the runner is waiting on an open new-patient form.
+ */
+export async function runCalendarSync(deps: CalendarSyncDeps, watching: boolean): Promise<SyncOutcome> {
+  const skip = (reason: string): SyncOutcome => ({ kind: 'skipped', reason });
+  if (watching) return skip('A new patient form is open.');
+  const now = deps.now();
+  const stages = await deps.readStages();
+  if (Object.values(stages).some((s) => now.getTime() - s.at < RECENT_MS)) return skip('A booking is in progress.');
+  if (!(await deps.loadSettings()).appointmentsUrl) return skip('No server set.');
+  if (!(await deps.isSignedIn())) return skip('Not signed in.');
+  const tab = await deps.findEyefinityTab();
+  if (!tab) return skip('Eyefinity is not open.');
+  const from = toDateKey(now);
+  const to = toDateKey(new Date(now.getFullYear(), now.getMonth(), now.getDate() + DAYS_AHEAD));
+  const read = await deps.readAppointments(tab.id, from, to);
+  if (!read) return { kind: 'failed', text: 'Could not read the calendar. Reload Eyefinity (F5).' };
+  if (!read.ok) return /calendar is not loaded/i.test(read.error) ? skip('The calendar is not open.') : { kind: 'failed', text: read.error };
+  // A partial read would look like cancellations to the server, so it is not sent.
+  if (read.incompleteWeeks.length > 0) return { kind: 'failed', text: 'The calendar was not fully read. Trying again soon.' };
+  await deps.send(buildExport(from, to, read.appointments, now));
+  return { kind: 'sent' };
+}

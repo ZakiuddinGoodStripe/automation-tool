@@ -14,6 +14,7 @@ import type {
 } from '../messages';
 import type { SendDeps } from '../api/sendAppointments';
 import { listPendingRequests, markEhrConfirmation, markRequestCancelled, markRequestScheduled } from '../api/pendingRequests';
+import { claimRequest, clientId } from '../api/claimRequest';
 import { exactRow } from '../patientSearch/pickRow';
 import { dialogSlotProblem } from '../calendar/openSlot';
 import {
@@ -29,7 +30,8 @@ import {
   type PendingRequest,
 } from '../appointments/pendingRequests';
 import type { Appointment } from '../appointments/appointments';
-import { EMPTY_RUN_STATE, RUN_STATE_KEY, STAGES_KEY, SYNC_STALE_MS, SYNCING_KEY, type Note, type RunState, type Stage } from './runState';
+import type { SyncOutcome } from './calendarSync';
+import { EMPTY_RUN_STATE, RUN_STATE_KEY, restoreRunState, STAGES_KEY, SYNC_JOB, type Note, type RunState, type Stage } from './runState';
 
 // The Eyefinity runner, in the background: does each request's Eyefinity task start to finish, one at a time, whether
 // or not the side panel is open. Started by the web app (Create, Confirm) and by the panel's buttons.
@@ -89,7 +91,8 @@ async function eyefinityTabId(): Promise<number> {
   return tab.id;
 }
 
-export function createRunner(deps: SendDeps) {
+/** `runSync`: the calendar sync job (see calendarSync.ts); `watching` is true while a new-patient form is being waited on. */
+export function createRunner(deps: SendDeps, runSync: (watching: boolean) => Promise<SyncOutcome>) {
   let state: RunState = { ...EMPTY_RUN_STATE };
   let loaded: Promise<void> | null = null;
   let pumping = false;
@@ -100,9 +103,10 @@ export function createRunner(deps: SendDeps) {
     (loaded ??= browser.storage.session.get(RUN_STATE_KEY).then((s) => {
       const kept = { ...EMPTY_RUN_STATE, ...(s[RUN_STATE_KEY] as RunState | undefined) };
       // The background was stopped mid-run: that request goes first again. Safe, as each run starts by reading the
-      // page and the calendar, and the stage stops a second slot from being opened.
-      const queue = kept.busy ? [kept.busy.id, ...kept.queue.filter((x) => x !== kept.busy!.id)] : kept.queue;
-      state = { ...kept, queue, busy: null, watching: null };
+      // page and the calendar, and the stage stops a second slot from being opened. A watch on an open patient form
+      // is picked up again, so the queue keeps waiting for it.
+      state = restoreRunState(kept, Date.now());
+      if (state.watching) watchPatientSave(state.watching.id, state.watching.tabId, state.watching.until);
     }));
   const save = (patch: Partial<RunState>) => {
     state = { ...state, ...patch };
@@ -129,12 +133,6 @@ export function createRunner(deps: SendDeps) {
   }
   const stageOf = async (id: string) => (await stages())[id];
 
-  /** The panel's calendar sync is reading Eyefinity right now. */
-  async function syncing(): Promise<boolean> {
-    const at = (await browser.storage.session.get(SYNCING_KEY))[SYNCING_KEY] as number | undefined;
-    return !!at && Date.now() - at < SYNC_STALE_MS;
-  }
-
   /** One provider's day, read from the Eyefinity calendar. The provider is picked in the Resource box first. */
   async function readDay(r: PendingRequest, tabId: number): Promise<Appointment[]> {
     await step(r.id, `Reading ${r.appointment.provider}'s calendar…`);
@@ -148,7 +146,7 @@ export function createRunner(deps: SendDeps) {
 
   async function markScheduled(r: PendingRequest, externalAppointmentId: string, confirmation?: 'not_confirmed' | 'confirmed') {
     await step(r.id, 'Marking it done…');
-    await markRequestScheduled(r.id, externalAppointmentId, deps, confirmation);
+    await markRequestScheduled(r.id, externalAppointmentId, r.appointment, deps, confirmation);
     await setStage(r.id, null);
   }
 
@@ -184,9 +182,8 @@ export function createRunner(deps: SendDeps) {
     watch = null;
     if (state.watching) void save({ watching: null });
   }
-  function watchPatientSave(r: PendingRequest, tabId: number) {
+  function watchPatientSave(id: string, tabId: number, until = Date.now() + 10 * 60_000) {
     stopWatching();
-    const until = Date.now() + 10 * 60_000;
     const timer = setInterval(async () => {
       if (Date.now() > until) {
         stopWatching();
@@ -199,10 +196,10 @@ export function createRunner(deps: SendDeps) {
         return; // the page is reloading: wait
       }
       stopWatching();
-      enqueueFront(r.id, { afterPatient: true });
+      enqueueFront(id, { afterPatient: true });
     }, 1500);
-    watch = { id: r.id, timer };
-    void save({ watching: r.id });
+    watch = { id, timer };
+    void save({ watching: { id, tabId, until } });
   }
 
   /**
@@ -277,7 +274,7 @@ export function createRunner(deps: SendDeps) {
       const savedPatient = (await browser.tabs.sendMessage(tabId, { type: 'PRESS_SAVE', form: 'patient' })) as PressSaveResponse;
       if (savedPatient.ok) return await fill(r, { afterPatient: true });
       // Not saved: the operator fixes the form and saves it; the watcher then carries on with the appointment.
-      watchPatientSave(r, tabId);
+      watchPatientSave(r.id, tabId);
       throw stop('error', `${savedPatient.error} ChartFill then fills the appointment.`);
     }
     // A new patient: Eyefinity unlocks "+ Patient" only after a search that found nobody. When it is unlocked, open
@@ -429,6 +426,8 @@ export function createRunner(deps: SendDeps) {
     try {
       const kind = taskKind(r);
       if (kind === 'approved') {
+        await step(id, 'Checking no other computer is booking it…');
+        await claimRequest(r.id, await clientId(), deps);
         if (!opts.afterPatient) stopWatching();
         await fill(r, opts);
       } else {
@@ -445,6 +444,18 @@ export function createRunner(deps: SendDeps) {
     }
   }
 
+  /** One sync turn. A skipped turn (booking in progress, no calendar) is not a failure: the last result stays as it was. */
+  async function syncCalendar() {
+    let outcome: SyncOutcome;
+    try {
+      outcome = await runSync(Boolean(state.watching));
+    } catch (err) {
+      outcome = { kind: 'failed', text: err instanceof Error ? err.message : String(err) };
+    }
+    if (outcome.kind === 'sent') await save({ lastSync: { at: Date.now(), ok: true } });
+    else if (outcome.kind === 'failed') await save({ lastSync: { at: Date.now(), ok: false, text: outcome.text } });
+  }
+
   async function pump() {
     await load();
     if (pumping) return;
@@ -452,9 +463,13 @@ export function createRunner(deps: SendDeps) {
     try {
       while (state.queue.length && !watch) {
         const [id, ...rest] = state.queue;
-        // Busy first, so the calendar sync sees it and holds off; then wait out a sync already reading.
-        await save({ queue: rest, busy: { id: id!, step: 'Waiting for the calendar sync…' } });
-        while (await syncing()) await sleep(500);
+        if (id === SYNC_JOB) {
+          await save({ queue: rest, busy: { id, step: 'Syncing the calendar…' } });
+          await syncCalendar();
+          await save({ busy: null });
+          continue;
+        }
+        await save({ queue: rest, busy: { id: id!, step: 'Getting the booking…' } });
         let done = false;
         try {
           done = await runOne(id!);
@@ -492,12 +507,19 @@ export function createRunner(deps: SendDeps) {
       if (state.busy?.id !== id && !state.queue.includes(id)) await save({ queue: [...state.queue, id] });
       void pump();
     },
+    /** Puts the calendar sync at the back of the line, unless it is already waiting or running. */
+    async enqueueSync() {
+      await load();
+      if (state.busy?.id !== SYNC_JOB && !state.queue.includes(SYNC_JOB)) await save({ queue: [...state.queue, SYNC_JOB] });
+      void pump();
+    },
     /** Where a request stands, for the web app. */
     async status(id: string): Promise<{ state: 'queued' | 'working' | 'stopped' | 'none'; text?: string }> {
       await load();
+      if (id === SYNC_JOB) return { state: 'none' };
       if (state.busy?.id === id) return { state: 'working', text: state.busy.step };
       if (state.queue.includes(id)) return { state: 'queued' };
-      if (state.watching === id) return { state: 'stopped', text: 'Waiting for the new patient to be saved in Eyefinity.' };
+      if (state.watching?.id === id) return { state: 'stopped', text: 'Waiting for the new patient to be saved in Eyefinity.' };
       const note = state.notes[id];
       return note ? { state: 'stopped', text: note.text } : { state: 'none' };
     },

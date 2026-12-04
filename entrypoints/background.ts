@@ -1,5 +1,6 @@
 import { sendAppointments, signIn, testAppointmentsConnection, TOKEN_KEY, type FetchDeps, type SendDeps } from '../src/api/sendAppointments';
 import { listPendingRequests, markEhrConfirmation, markRequestCancelled, markRequestScheduled } from '../src/api/pendingRequests';
+import { fetchEyefinityLogin } from '../src/api/eyefinityLogin';
 import { loadSettings } from '../src/settings/settingsStore';
 import { createRunner, findEyefinityTab } from '../src/ehrRunner/runner';
 import {
@@ -17,6 +18,10 @@ import {
   isBookInEhrRequest,
   isRunEhrTaskRequest,
   isEhrTaskStatusRequest,
+  isOpenEyefinityRequest,
+  isEyefinityLoginRequest,
+  type EyefinityLoginResponse,
+  type OpenEyefinityResponse,
   type EhrTaskStatusResponse,
   isMarkEhrConfirmationRequest,
   type BookInEhrResponse,
@@ -29,6 +34,14 @@ import {
   type SearchEhrPatientsResponse,
   type SendAppointmentsResponse,
 } from '../src/messages';
+
+// Eyefinity's appointment calendar; signed out, Eyefinity shows its sign-in first.
+const EYEFINITY_CALENDAR_URL = 'https://pm.eyefinity.com/Appointments/Calendar';
+
+// The sign-in page gets the login only for this long after Sync Eyefinity, and once: a stray or repeated visit to the page
+// (or a wrong password) never retries or loops.
+const LOGIN_ARMED_KEY = 'chartfill.loginArmedUntil';
+const LOGIN_WINDOW_MS = 2 * 60_000;
 
 const deps: FetchDeps = {
   loadSettings,
@@ -95,6 +108,47 @@ export default defineBackground(() => {
         await runner.enqueue(message.id, { returnTabId: _sender.tab?.id });
         return { ok: true };
       })().then(sendResponse, (error) => sendResponse({ ok: false, error: errorMessage(error) }));
+      return true;
+    }
+
+    if (isOpenEyefinityRequest(message)) {
+      // From the web app's Sync Eyefinity button: one window for Eyefinity, opened on the calendar (Eyefinity asks for the
+      // sign-in first when needed). Already open: bring that window forward instead of opening a second.
+      (async (): Promise<OpenEyefinityResponse> => {
+        try {
+          await browser.storage.session.set({ [LOGIN_ARMED_KEY]: Date.now() + LOGIN_WINDOW_MS });
+          const tab = await findEyefinityTab();
+          if (tab) {
+            // Sitting on the sign-in page (the session ended): load it again so the login is typed in.
+            const { url } = await browser.tabs.get(tab.id);
+            if (url && new URL(url).pathname.toLowerCase().startsWith('/login')) await browser.tabs.reload(tab.id);
+            if (tab.windowId !== undefined) await browser.windows.update(tab.windowId, { focused: true });
+            await browser.tabs.update(tab.id, { active: true });
+            return { ok: true, opened: false };
+          }
+          await browser.windows.create({ url: EYEFINITY_CALENDAR_URL, type: 'popup', width: 1280, height: 860, focused: true });
+          return { ok: true, opened: true };
+        } catch (error) {
+          return { ok: false, error: errorMessage(error) };
+        }
+      })().then(sendResponse);
+      return true;
+    }
+
+    if (isEyefinityLoginRequest(message)) {
+      // From the Eyefinity sign-in page's content script (eyefinity-login.content.ts), nowhere else.
+      (async (): Promise<EyefinityLoginResponse> => {
+        try {
+          const at = _sender.url ? new URL(_sender.url) : null;
+          if (!at || at.origin !== 'https://pm.eyefinity.com' || !at.pathname.toLowerCase().startsWith('/login')) return { ok: false, error: 'Not the Eyefinity sign-in page.' };
+          const armed = (await browser.storage.session.get(LOGIN_ARMED_KEY))[LOGIN_ARMED_KEY];
+          await browser.storage.session.remove(LOGIN_ARMED_KEY); // one attempt per press
+          if (typeof armed !== 'number' || armed < Date.now()) return { ok: false, error: 'Press Sync Eyefinity in the web app to sign in.' };
+          return { ok: true, login: await fetchEyefinityLogin(sendDeps) };
+        } catch (error) {
+          return { ok: false, error: errorMessage(error) };
+        }
+      })().then(sendResponse);
       return true;
     }
 

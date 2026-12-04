@@ -2,6 +2,7 @@ import { formRegistry } from '../src/forms/registry';
 import { detectForm } from '../src/forms/detectForm';
 import { captureSchema } from '../src/capture/captureSchema';
 import { bindSpecs } from '../src/capture/bindFields';
+import { isInsuranceOnly, readValidationDialog } from '../src/calendar/validationDialog';
 import { buildRequest, extractContext } from '../src/capture/buildRequest';
 import { planWriteBack } from '../src/capture/planWriteBack';
 import { applyWrites } from '../src/capture/applyWrites';
@@ -310,9 +311,34 @@ export default defineContentScript({
           };
           const stillOpen = message.form === 'patient' ? patientShown : apptShown;
           buttons[0]!.click();
+          // Eyefinity may stop on its "Appointment Validation" dialog (a visit with no insurance yet). That one warning, and
+          // only that, is accepted with "Schedule appointment", once. Any other warning is left for a person. The
+          // appointment form is hidden while the dialog shows, so the dialog is checked before the form counts as closed.
+          let scheduled = false;
+          let closedSince = 0;
           const end = Date.now() + 15_000;
-          while (Date.now() < end && stillOpen()) await new Promise((r) => setTimeout(r, 200));
-          if (!stillOpen()) return sendResponse({ ok: true } satisfies PressSaveResponse);
+          while (Date.now() < end) {
+            const warning = readValidationDialog(document, shown);
+            if (warning) {
+              closedSince = 0;
+              if (!scheduled) {
+                if (!isInsuranceOnly(warning.items) || !warning.schedule) {
+                  return sendResponse({ ok: false, pressed: true, error: `Eyefinity warns: ${warning.items}. Review it in Eyefinity and choose yourself.` } satisfies PressSaveResponse);
+                }
+                scheduled = true;
+                warning.schedule.click();
+              }
+            } else if (!stillOpen()) {
+              closedSince ||= Date.now();
+              if (Date.now() - closedSince > 800) return sendResponse({ ok: true } satisfies PressSaveResponse); // the pause lets a validation dialog appear
+            } else {
+              closedSince = 0;
+            }
+            await new Promise((r) => setTimeout(r, 200));
+          }
+          if (/Appointment Validation/i.test(document.body.innerText)) {
+            return sendResponse({ ok: false, pressed: true, error: 'Eyefinity is showing its Appointment Validation dialog, but ChartFill could not press its Schedule appointment button. Press it yourself.' } satisfies PressSaveResponse);
+          }
           const why = [...document.querySelectorAll<HTMLElement>('#addApptModal .field-validation-error, #addApptModal .text-danger, #addApptModal .alert, .bootbox .modal-body, .toast-message')]
             .filter(shown)
             .map((e) => (e.textContent ?? '').replace(/\s+/g, ' ').trim())

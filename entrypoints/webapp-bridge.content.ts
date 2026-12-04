@@ -1,11 +1,13 @@
 import {
   isBookInEhrRequest,
   isEhrTaskStatusRequest,
+  isOpenEyefinityRequest,
   isReadEhrDayRequest,
   isSearchEhrPatientsRequest,
   type BookInEhrResponse,
   type EhrStatusResponse,
   type EhrTaskStatusResponse,
+  type OpenEyefinityResponse,
   type ReadEhrDayResponse,
   type SearchEhrPatientsResponse,
 } from '../src/messages';
@@ -38,6 +40,15 @@ export default defineContentScript({
           .sendMessage({ type: 'EHR_STATUS' })
           .then((response: EhrStatusResponse) => post({ type: 'STATUS_RESULT', id: data.id, response }))
           .catch(() => post({ type: 'STATUS_RESULT', id: data.id, response: { ok: false, error: 'The extension did not answer.' } }));
+        return;
+      }
+      if (data.type === 'OPEN_EYEFINITY') {
+        const request = { type: 'OPEN_EYEFINITY' };
+        if (!isOpenEyefinityRequest(request)) return;
+        browser.runtime
+          .sendMessage(request)
+          .then((response: OpenEyefinityResponse) => post({ type: 'OPEN_EYEFINITY_RESULT', id: data.id, response }))
+          .catch(() => post({ type: 'OPEN_EYEFINITY_RESULT', id: data.id, response: { ok: false, error: 'The extension did not answer.' } }));
         return;
       }
       if (data.type === 'READ_DAY') {

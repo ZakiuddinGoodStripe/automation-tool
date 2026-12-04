@@ -415,3 +415,19 @@ export interface OpenVisitRequest {
 export type OpenVisitResponse = { ok: true } | { ok: false; error: string };
 export const isOpenVisitRequest = (m: unknown): m is OpenVisitRequest =>
   typeof m === 'object' && m !== null && (m as { type?: unknown }).type === 'OPEN_VISIT' && typeof (m as { appointmentId?: unknown }).appointmentId === 'string';
+
+/** Web app -> background: open Eyefinity's calendar in its own window, or bring that window forward if it is already open. */
+export interface OpenEyefinityRequest {
+  type: 'OPEN_EYEFINITY';
+}
+export type OpenEyefinityResponse = { ok: true; opened: boolean } | { ok: false; error: string };
+export const isOpenEyefinityRequest = (m: unknown): m is OpenEyefinityRequest =>
+  typeof m === 'object' && m !== null && (m as { type?: unknown }).type === 'OPEN_EYEFINITY';
+
+/** Eyefinity sign-in page -> background: the login to type. Answered only to that page, once, shortly after Sync Eyefinity. */
+export interface EyefinityLoginRequest {
+  type: 'EYEFINITY_LOGIN';
+}
+export type EyefinityLoginResponse = { ok: true; login: { officeId: string; username: string; password: string } } | { ok: false; error: string };
+export const isEyefinityLoginRequest = (m: unknown): m is EyefinityLoginRequest =>
+  typeof m === 'object' && m !== null && (m as { type?: unknown }).type === 'EYEFINITY_LOGIN';

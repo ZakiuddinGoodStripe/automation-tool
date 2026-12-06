@@ -5,6 +5,7 @@ import { loadSettings } from '../src/settings/settingsStore';
 import { createRunner, findEyefinityTab } from '../src/ehrRunner/runner';
 import { runCalendarSync } from '../src/ehrRunner/calendarSync';
 import { STAGES_KEY } from '../src/ehrRunner/runState';
+import { EMPTY_CONNECTION, keepConnected, type ConnectionState } from '../src/login/keepConnected';
 import type { FetchAppointmentsResponse } from '../src/messages';
 import {
   isMarkRequestCancelledRequest,
@@ -45,6 +46,31 @@ const EYEFINITY_CALENDAR_URL = 'https://pm.eyefinity.com/Appointments/Calendar';
 // (or a wrong password) never retries or loops.
 const LOGIN_ARMED_KEY = 'chartfill.loginArmedUntil';
 const LOGIN_WINDOW_MS = 2 * 60_000;
+const armLogin = () => browser.storage.session.set({ [LOGIN_ARMED_KEY]: Date.now() + LOGIN_WINDOW_MS });
+
+const openEyefinityWindow = (focused: boolean) =>
+  browser.windows.create({ url: EYEFINITY_CALENDAR_URL, type: 'popup', width: 1280, height: 860, focused });
+
+// Self-healing connection (keepConnected.ts): set by Sync Eyefinity, gone when the browser closes.
+const CONNECTION_KEY = 'chartfill.eyefinityConnection';
+const HEAL_ALARM = 'eyefinity-heal';
+let healing: Promise<unknown> | null = null;
+function heal() {
+  healing ??= keepConnected({
+    readState: async () => ({ ...EMPTY_CONNECTION, ...((await browser.storage.session.get(CONNECTION_KEY))[CONNECTION_KEY] as ConnectionState | undefined) }),
+    writeState: (state) => browser.storage.session.set({ [CONNECTION_KEY]: state }),
+    findTab: async () => {
+      const tab = (await browser.tabs.query({ url: 'https://pm.eyefinity.com/*' }))[0];
+      return tab?.id ? { id: tab.id, url: tab.url } : null;
+    },
+    openWindow: async () => void (await openEyefinityWindow(false)),
+    armLogin,
+    reload: (tabId) => browser.tabs.reload(tabId),
+  })
+    .catch(() => undefined) // the next turn tries again
+    .finally(() => (healing = null));
+  return healing;
+}
 
 const deps: FetchDeps = {
   loadSettings,
@@ -107,7 +133,12 @@ export default defineBackground(() => {
   browser.alarms.create(SYNC_ALARM, { periodInMinutes: 5, delayInMinutes: 1 });
   browser.alarms.onAlarm.addListener((alarm) => {
     if (alarm.name === SYNC_ALARM) void runner.enqueueSync();
+    if (alarm.name === HEAL_ALARM) void heal();
   });
+
+  // Every minute, and as soon as a tab closes: Eyefinity's window reopened and signed in again if needed.
+  browser.alarms.create(HEAL_ALARM, { periodInMinutes: 1, delayInMinutes: 1 });
+  browser.tabs.onRemoved.addListener(() => void heal());
 
   runner.resume(); // the background restarted: carry on with anything left waiting
 
@@ -141,7 +172,9 @@ export default defineBackground(() => {
       // sign-in first when needed). Already open: bring that window forward instead of opening a second.
       (async (): Promise<OpenEyefinityResponse> => {
         try {
-          await browser.storage.session.set({ [LOGIN_ARMED_KEY]: Date.now() + LOGIN_WINDOW_MS });
+          await armLogin();
+          // From now on this browser session keeps Eyefinity open and signed in by itself, with fresh sign-in tries.
+          await browser.storage.session.set({ [CONNECTION_KEY]: { connected: true, signInTries: 0 } satisfies ConnectionState });
           const tab = await findEyefinityTab();
           if (tab) {
             // Sitting on the sign-in page (the session ended): load it again so the login is typed in.
@@ -151,7 +184,7 @@ export default defineBackground(() => {
             await browser.tabs.update(tab.id, { active: true });
             return { ok: true, opened: false };
           }
-          await browser.windows.create({ url: EYEFINITY_CALENDAR_URL, type: 'popup', width: 1280, height: 860, focused: true });
+          await openEyefinityWindow(true);
           return { ok: true, opened: true };
         } catch (error) {
           return { ok: false, error: errorMessage(error) };

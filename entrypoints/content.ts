@@ -268,7 +268,10 @@ export default defineContentScript({
             const prefix = phone ? phone.id.replace(/primaryPhone$/, '') : '';
             const listed = (suffix: string) => ((document.getElementById(prefix + suffix) as HTMLSelectElement | null)?.options.length ?? 0) > 1;
             const lists = ['title', 'suffix', 'primaryPhoneType'];
-            while (prefix && Date.now() < end + 6000 && !lists.every(listed)) await new Promise((r) => setTimeout(r, 100));
+            // The required (MU) lists load the same way; waited for only where the form has them.
+            const later = ['referral', 'preferredLanguage', 'race', 'ethnicity'].filter((s) => document.getElementById(prefix + s));
+            const loaded = () => lists.every(listed) && later.every(listed);
+            while (prefix && Date.now() < end + 6000 && !loaded()) await new Promise((r) => setTimeout(r, 100));
             if (formShown()) await new Promise((r) => setTimeout(r, 1000));
             response = formShown() && (!prefix || lists.every(listed))
               ? { ok: true, state: 'clicked' }

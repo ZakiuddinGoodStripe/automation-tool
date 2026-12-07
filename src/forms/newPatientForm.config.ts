@@ -41,5 +41,12 @@ export const newPatientFormConfig: FormConfig = {
     { key: 'newPatient.email', title: 'Email', selector: `input${id('email')}` },
     { key: 'newPatient.dateOfBirth', title: 'Date of birth', selector: `input${id('dateOfBirth')}${notSearch}` },
     { key: 'newPatient.birthSex', title: 'Birth sex', selector: 'input[type="radio"][name$="_sex"][value="M"]' },
+    // Required (MU) drop-downs, from the read-only capture of 2026-12-07. Matched by the option's exact text, which the
+    // web app stores spelled as Eyefinity spells it; an older request's other wording is refused, never guessed. Race is
+    // a multi-select; one race is picked.
+    { key: 'newPatient.referredBy', title: 'Referred by', selector: `select${id('referral')}` },
+    { key: 'newPatient.language', title: 'Preferred language', selector: `select${id('preferredLanguage')}` },
+    { key: 'newPatient.race', title: 'Race', selector: `select${id('race')}` },
+    { key: 'newPatient.ethnicity', title: 'Ethnicity', selector: `select${id('ethnicity')}` },
   ],
 };

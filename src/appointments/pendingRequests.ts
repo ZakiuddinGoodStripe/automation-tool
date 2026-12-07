@@ -37,6 +37,11 @@ export interface PendingRequest {
       addressLine2: string;
       birthSex: 'female' | 'male';
       phoneType: 'mobile' | 'home' | 'work';
+      // Spelled as Eyefinity's own drop-downs since 2026-12-07; older requests may hold other wording, or none.
+      referredBy?: string;
+      language?: string;
+      race?: string;
+      ethnicity?: string;
     };
   };
   appointment: { type: string; provider: string; date: string; startTime: string; endTime: string; notes?: string };
@@ -173,6 +178,10 @@ export function toPatientFormValues(r: PendingRequest): Record<string, FieldValu
     'newPatient.email': p.email.trim(),
     'newPatient.dateOfBirth': toEhrDate(r.intake?.dateOfBirth || p.dateOfBirth || ''),
     'newPatient.birthSex': d.birthSex === 'male' ? 'M' : 'F',
+    'newPatient.referredBy': d.referredBy?.trim() ?? '',
+    'newPatient.language': d.language?.trim() ?? '',
+    'newPatient.race': d.race?.trim() ?? '',
+    'newPatient.ethnicity': d.ethnicity?.trim() ?? '',
   };
   return Object.fromEntries(Object.entries(values).filter(([, v]) => v));
 }

@@ -121,6 +121,8 @@ export interface Appointment {
   note: string | null;
   telehealth: boolean;
   resourceId: string | null;
+  /** The provider's name in the calendar's Resource box when it was read; absent unless exactly one was shown. */
+  provider?: string;
   /** The EHR's Confirmation Status (the event's own flag); absent when the event does not carry it. */
   confirmed?: boolean;
   /** From the EHR patient record; absent when it could not be read. */
@@ -189,6 +191,15 @@ export function parseCard(html: string): Pick<Appointment, 'age' | 'appointmentT
     status,
     icons,
   };
+}
+
+/**
+ * The calendar loads one provider at a time (the one in its Resource box), so every appointment of a read is that
+ * provider's. With anything but exactly one name shown, nothing is claimed.
+ */
+export function withProvider(appointments: Appointment[], shown: string[]): Appointment[] {
+  const name = shown.length === 1 ? shown[0]!.trim() : '';
+  return name ? appointments.map((a) => ({ ...a, provider: name })) : appointments;
 }
 
 /** Whether this event is a real appointment, as opposed to a block like "Closed" or an exception. */

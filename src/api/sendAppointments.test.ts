@@ -55,6 +55,15 @@ describe('mapping', () => {
     });
     expect(toCheckIn(appt(), 'Cash')).not.toHaveProperty('status');
   });
+  it('sends the EHR patient and provider column ids only when known', () => {
+    expect(toCheckIn(appt({ patientId: 7, resourceId: '12', provider: 'Bhuta, Priya' }), 'Cash')).toMatchObject({
+      externalPatientId: '7', ehrResourceId: '12', ehrProvider: 'Bhuta, Priya',
+    });
+    const none = toCheckIn(appt({ patientId: null, resourceId: null }), 'Cash');
+    expect(none.externalPatientId).toBeUndefined();
+    expect(none.ehrResourceId).toBeUndefined();
+    expect(none.ehrProvider).toBeUndefined();
+  });
   it('sends insurance and note only when present', () => {
     const none = toCheckIn(appt({ medicalInsurance: 'No Insurance Selected', visionInsurance: null, note: null }), 'Cash');
     expect(none.visionInsurance).toBeUndefined();

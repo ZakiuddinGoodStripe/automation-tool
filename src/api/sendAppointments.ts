@@ -64,6 +64,11 @@ export interface CheckInPayload {
   lastName: string;
   /** The EHR's id. The service updates the check-in with this id instead of adding another, so resending is safe. */
   externalAppointmentId: string;
+  /** The EHR patient id and the calendar resource (provider column) id; omitted when unknown. */
+  externalPatientId?: string;
+  ehrResourceId?: string;
+  /** The provider's name in the calendar's Resource box; omitted when unknown. */
+  ehrProvider?: string;
   endTime: string;
   appointmentType: string;
   visionInsurance?: string;
@@ -103,6 +108,9 @@ export function toCheckIn(a: Appointment, paymentMode: string): CheckInPayload {
     firstName: a.firstName.slice(0, 50),
     lastName: a.lastName.slice(0, 50),
     externalAppointmentId: a.appointmentId.slice(0, 50),
+    externalPatientId: a.patientId === null ? undefined : String(a.patientId).slice(0, 50),
+    ehrResourceId: a.resourceId?.slice(0, 50) || undefined,
+    ehrProvider: a.provider?.slice(0, 100) || undefined,
     endTime: a.endTime.slice(0, 10),
     appointmentType: a.appointmentType.slice(0, 100),
     visionInsurance: a.visionInsurance?.slice(0, 100) || undefined,

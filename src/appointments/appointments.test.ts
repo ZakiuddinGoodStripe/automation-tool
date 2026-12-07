@@ -8,6 +8,7 @@ import {
   toPatientDetails,
   attachPatientDetails,
   waitForSettle,
+  withProvider,
   type RawEvent,
   type SchedulerLike,
   type WaitDeps,
@@ -157,6 +158,15 @@ describe('collectAppointments', () => {
       { timeoutMs: 500 },
     );
     expect(result.incompleteWeeks).toEqual(['2026-11-01']);
+  });
+});
+
+describe('withProvider', () => {
+  it('names the provider only when the Resource box shows exactly one', () => {
+    const list = [toAppointment(event())];
+    expect(withProvider(list, [' Bhuta, Priya '])[0]!.provider).toBe('Bhuta, Priya');
+    expect(withProvider(list, [])[0]!.provider).toBeUndefined();
+    expect(withProvider(list, ['A', 'B'])[0]!.provider).toBeUndefined();
   });
 });
 

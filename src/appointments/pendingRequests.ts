@@ -229,3 +229,9 @@ export function stillBooked(calendar: Appointment[], r: PendingRequest): boolean
     ? live.some((a) => a.appointmentId === r.externalAppointmentId)
     : live.some((a) => a.startTime === r.appointment.startTime && isThisPatient(a, r));
 }
+
+/** The day nearest to `day` among `days` (yyyy-mm-dd), other than `day` itself; the later one wins a tie. */
+export function nearestDay(days: string[], day: string): string | undefined {
+  const gap = (d: string) => Math.abs(Date.parse(d) - Date.parse(day));
+  return days.filter((d) => d !== day).sort((a, b) => gap(a) - gap(b) || b.localeCompare(a))[0];
+}

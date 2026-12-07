@@ -78,6 +78,8 @@ function App() {
   );
 }
 
+const clock = (at: number) => new Date(at).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
+
 /** One line under the name: all is well, or the first thing missing and the button that fixes it. */
 function ConnectionLine({ conn, sync, onSettings }: { conn: Connection; sync: RunState['lastSync']; onSettings: () => void }) {
   const problem: { text: string; fix: string; act: () => void } | null = !conn.server
@@ -98,12 +100,12 @@ function ConnectionLine({ conn, sync, onSettings }: { conn: Connection; sync: Ru
           <button onClick={problem.act}>{problem.fix}</button>
         </>
       ) : (
-        <>
-          <span className="state good"><Icon name="check-circle" size={15} />Eyefinity connected · Signed in</span>
-          {sync?.ok && <span className="sync">Calendar synced {new Date(sync.at).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })}</span>}
-          {sync && !sync.ok && <span className="state warn" title={sync.text}><Icon name="alert" size={15} />Calendar not synced</span>}
-        </>
+        <span className="state good"><Icon name="check-circle" size={15} />Eyefinity connected · Signed in</span>
       )}
+      {/* When the calendar last reached the server, and if not, why: shown even while another problem is. */}
+      {sync?.ok && <span className="sync">Calendar synced {clock(sync.at)}</span>}
+      {sync && !sync.ok && <span className="state warn"><Icon name="alert" size={15} />Calendar not synced · {clock(sync.at)}{sync.text ? `. ${sync.text}` : ''}</span>}
+      {!sync && !problem && <span className="sync">Calendar not synced yet</span>}
     </p>
   );
 }

@@ -8,7 +8,7 @@
 .conn .state { display: inline-flex; align-items: center; gap: 5px; padding: 2px 9px 2px 7px; border-radius: 999px; font-weight: 500; }
 .conn .state.good { color: var(--good); background: var(--good-tint); box-shadow: inset 0 0 0 1px rgba(23,101,58,.16); }
 .conn .state.warn { color: var(--warn-text); background: var(--warn-tint); box-shadow: inset 0 0 0 1px var(--warn-edge); font-weight: 600; }
-.conn button { min-height: 26px; padding: 0 8px; font-size: 13px; }
+.conn button { min-height: 32px; padding: 0 8px; font-size: 13px; }
 
 .tabs { position: sticky; top: 0; z-index: 2; display: flex; gap: 20px; padding: 0 16px; border-bottom: 1px solid var(--border); margin: -14px 0 0; background: rgba(255,255,255,.92); backdrop-filter: saturate(1.4) blur(8px); }
 .tabs button { position: relative; gap: 7px; min-height: 42px; padding: 0; background: none; border: 0; border-radius: 0; color: var(--text-2); font-weight: 500; }
@@ -27,6 +27,7 @@ button.danger:hover:not(:disabled) { background: var(--danger-tint); border-colo
 button.secondary { align-self: flex-start; }
 button.link { min-height: 0; padding: 2px 4px; background: none; border: 0; color: var(--teal); text-decoration: underline; text-underline-offset: 3px; }
 button.link:hover:not(:disabled) { background: none; color: var(--teal-hover); }
+.actions > button.link { min-height: 32px; }
 .actions { display: flex; flex-wrap: wrap; gap: 8px; }
 
 /* ---------- status chips: icon and words, like the web app's StatusChip ---------- */

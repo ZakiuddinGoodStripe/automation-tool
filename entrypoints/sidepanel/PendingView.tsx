@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { CheckCalendarResponse, FetchPendingRequestsResponse } from '@/src/messages';
 import { isShortcutMessage } from '@/src/messages';
-import { taskKind, toConfirmationLabel, toEhrTime, type PendingRequest } from '@/src/appointments/pendingRequests';
+import { nearestDay, taskKind, toConfirmationLabel, toEhrTime, type PendingRequest } from '@/src/appointments/pendingRequests';
 import { nextLabel } from '@/src/ehrRunner/runner';
 import { EMPTY_RUN_STATE, readRunState, RUN_STATE_KEY, STAGES_KEY, SYNC_JOB, type RunState, type Stage } from '@/src/ehrRunner/runState';
 import type { Settings } from '@/src/settings/settings';
@@ -240,6 +240,7 @@ function PendingView({ settings, conn, onCount, onSettings }: { settings: Settin
   const day = pickedDay ?? today(); // one day at a time: today until the desk uses the arrows
   const dayRequests = requests?.filter((r) => r.appointment.date === day) ?? [];
   const elsewhere = (requests?.length ?? 0) - dayRequests.length;
+  const otherDay = nearestDay(requests?.map((r) => r.appointment.date) ?? [], day); // where the empty day's button goes
   function chooseDay(d: string) {
     setPickedDay(d);
     // The shortcut acts on the highlighted visit, so it moves to the first one of the chosen day.
@@ -267,7 +268,7 @@ function PendingView({ settings, conn, onCount, onSettings }: { settings: Settin
           <div>
             <strong>Eyefinity has changed, so ChartFill may fill it wrong.</strong>
             <ul>{pageProblems.map((p) => <li key={p}>{p}</li>)}</ul>
-            Do this visit by hand and tell your ChartFill contact. Nothing was filled.
+            Do these by hand until it is fixed, and tell your ChartFill contact. Nothing was filled.
           </div>
         </div>
       )}
@@ -292,7 +293,16 @@ function PendingView({ settings, conn, onCount, onSettings }: { settings: Settin
         </div>
       )}
       {requests && requests.length > 0 && dayRequests.length === 0 && (
-        <p className="hint">Nothing for this day.{elsewhere > 0 ? ` ${elsewhere} on other days. Use the arrows.` : ''}</p>
+        <p className="hint">
+          Nothing for this day.{elsewhere > 0 ? ` ${elsewhere} on other days.` : ''}
+          {otherDay && <> <button type="button" className="link" onClick={() => chooseDay(otherDay)}>Go to {dayHeading(otherDay)}</button></>}
+        </p>
+      )}
+      {busyId === SYNC_JOB && dayRequests.length > 0 && (
+        <p className="busy-step" aria-live="polite">
+          <span className="spinner" aria-hidden="true" />
+          {run.busy?.step || 'Sending the Eyefinity calendar…'} The buttons work again when it is done.
+        </p>
       )}
       {dayRequests.length > 0 && (
         <div className="pending-day">
@@ -306,7 +316,7 @@ function PendingView({ settings, conn, onCount, onSettings }: { settings: Settin
               const busy = busyId === r.id;
               const queued = run.queue.includes(r.id);
               return (
-                <div key={r.id} className={current ? 'card current' : 'card'} aria-current={current ? 'true' : undefined} onClick={() => setCurrentId(r.id)}>
+                <div key={r.id} className={current ? 'card current' : 'card'} aria-current={current ? 'true' : undefined} onClick={() => setCurrentId(r.id)} onFocus={() => setCurrentId(r.id)}>
                   <div className="when">
                     <span className="time num">
                       {toEhrTime(r.appointment.startTime)} <small>to {toEhrTime(r.appointment.endTime)}</small>
@@ -335,7 +345,7 @@ function PendingView({ settings, conn, onCount, onSettings }: { settings: Settin
                   {busy && (
                     <p className="busy-step" aria-live="polite">
                       <span className="spinner" aria-hidden="true" />
-                      {run.busy?.step || 'Working…'}
+                      {run.busy?.step || `${nextLabel(r, stage)}…`}
                     </p>
                   )}
                   {queued && !busy && <p className="hint">Waiting its turn in Eyefinity…</p>}

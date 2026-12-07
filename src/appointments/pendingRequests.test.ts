@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Appointment } from './appointments';
-import { findMovedAppointment, findSavedAppointment, patientVisitIds, paymentLines, stillBooked, taskKind, toConfirmationLabel, toDurationLabel, toEhrDate, toEhrTime, toFormValues, type PendingRequest } from './pendingRequests';
+import { findMovedAppointment, nearestDay, findSavedAppointment, patientVisitIds, paymentLines, stillBooked, taskKind, toConfirmationLabel, toDurationLabel, toEhrDate, toEhrTime, toFormValues, type PendingRequest } from './pendingRequests';
 
 const req: PendingRequest = {
   id: 'r1',
@@ -142,5 +142,16 @@ describe('what ChartFill has to do', () => {
     expect(taskKind(req)).toBe('approved'); // older services send no status
     expect(taskKind({ ...req, status: 'cancel_in_ehr' })).toBe('cancel_in_ehr');
     expect(taskKind({ ...req, status: 'scheduled', confirmation: 'confirmed', ehrConfirmation: 'not_confirmed' })).toBe('confirm_in_ehr');
+  });
+});
+
+describe('nearestDay', () => {
+  it('picks the closest other day with a task, the later one on a tie', () => {
+    expect(nearestDay(['2026-12-01', '2026-12-08'], '2026-12-05')).toBe('2026-12-08');
+    expect(nearestDay(['2026-12-04', '2026-12-08'], '2026-12-05')).toBe('2026-12-04');
+    expect(nearestDay(['2026-12-03', '2026-12-07'], '2026-12-05')).toBe('2026-12-07');
+  });
+  it('is undefined when every task is on the day shown', () => {
+    expect(nearestDay(['2026-12-05'], '2026-12-05')).toBeUndefined();
   });
 });

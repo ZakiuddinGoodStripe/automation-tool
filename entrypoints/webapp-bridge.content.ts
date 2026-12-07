@@ -11,18 +11,18 @@ import {
   type ReadEhrDayResponse,
   type SearchEhrPatientsResponse,
 } from '../src/messages';
+import { isAllowedWebappOrigin } from '../src/webappOrigin';
 
 // Runs on the Dr. Priya web app's pages only. The page asks with window.postMessage; this relays to the background,
 // which asks the open Eyefinity tab. Nothing is stored here.
-// Chrome match patterns ignore the port, so the exact origins allowed to ask for patient data are listed here.
-const ALLOWED_ORIGINS = ['https://scheduler.drpriya.com', 'http://localhost:5173', 'http://127.0.0.1:5173'];
+// Chrome match patterns ignore the port, so the exact origins allowed to ask for patient data are checked here.
 const FROM_PAGE = 'drpriya-web';
 const FROM_EXTENSION = 'chartfill';
 
 export default defineContentScript({
   matches: ['https://scheduler.drpriya.com/*', 'http://localhost/*', 'http://127.0.0.1/*'],
   main() {
-    if (!ALLOWED_ORIGINS.includes(window.location.origin)) return;
+    if (!isAllowedWebappOrigin(window.location.origin, import.meta.env.DEV)) return;
     const post = (message: Record<string, unknown>) => window.postMessage({ source: FROM_EXTENSION, ...message }, window.location.origin);
 
     window.addEventListener('message', (event) => {

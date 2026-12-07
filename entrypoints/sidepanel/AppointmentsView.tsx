@@ -156,7 +156,7 @@ function AppointmentsView({ settings }: { settings: Settings }) {
         </p>
       )}
 
-      {error && <div className="msg bad">{error}</div>}
+      {error && <div className="msg bad" role="alert">{error}</div>}
 
       {result && (
         <>
@@ -231,8 +231,8 @@ function AppointmentsView({ settings }: { settings: Settings }) {
             ) : (
               <p className="note">To send these to an external service, add the server address and sign in under Settings.</p>
             )}
-            {sendState.kind === 'sent' && <div className="msg ok">{sendState.text}</div>}
-            {sendState.kind === 'failed' && <div className="msg bad">{sendState.text}</div>}
+            {sendState.kind === 'sent' && <div className="msg ok" role="status">{sendState.text}</div>}
+            {sendState.kind === 'failed' && <div className="msg bad" role="alert">{sendState.text}</div>}
           </section>
           <p className="note">
             Download and Copy stay on this device. Sending goes only to the service address saved in Settings, and only when you click.

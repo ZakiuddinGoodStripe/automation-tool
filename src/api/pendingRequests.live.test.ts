@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { listPendingRequests, markRequestScheduled } from './pendingRequests';
-import { signIn, type SendDeps } from './sendAppointments';
+import type { SendDeps } from './sendAppointments';
 import { toFormValues } from '../appointments/pendingRequests';
 import { DEFAULT_SETTINGS } from '../settings/settings';
 
@@ -9,6 +9,12 @@ import { DEFAULT_SETTINGS } from '../settings/settings';
 // Point it at a scratch database: it creates, approves and schedules a request. Skipped when not set.
 const base = process.env.CHARTFILL_LIVE_API;
 const code = process.env.CHARTFILL_LIVE_CODE ?? '';
+
+/** Test setup only: the extension itself no longer signs in (the web app links it); this gets a token the same way the web app's session does. */
+async function signIn(role: string, secret: string, d: SendDeps): Promise<void> {
+  const res = await fetch(`${base}/api/auth/login`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ role, code: secret }) });
+  await d.setToken(((await res.json()) as { token: string }).token);
+}
 
 function deps(): SendDeps & { store: { token: string | null } } {
   const store = { token: null as string | null };
@@ -53,13 +59,9 @@ async function approvedRequest(token: string): Promise<string> {
 }
 
 describe.skipIf(!base)('extension against a live dr-app-api', () => {
-  it('refuses a wrong code', async () => {
-    await expect(signIn('definitely-wrong', deps())).rejects.toThrow('Wrong code');
-  });
-
   it('signs in, lists an approved request, fills values from it, and reports it scheduled', async () => {
     const d = deps();
-    await signIn(code, d);
+    await signIn('FrontDesk', code, d);
     expect(d.store.token).toBeTruthy();
 
     const id = await approvedRequest(d.store.token!);
@@ -85,7 +87,7 @@ describe.skipIf(!base)('extension against a live dr-app-api', () => {
 
   it('reports a request the service does not have', async () => {
     const d = deps();
-    await signIn(code, d);
+    await signIn('FrontDesk', code, d);
     await expect(markRequestScheduled('00000000-0000-0000-0000-000000000000', 'E', { type: 'x', provider: 'x', date: '2026-01-01', startTime: '09:00', endTime: '09:30' }, d)).rejects.toThrow('no longer has');
   });
 });

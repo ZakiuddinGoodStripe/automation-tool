@@ -1,4 +1,4 @@
-import { sendAppointments, signIn, testAppointmentsConnection, TOKEN_KEY, type FetchDeps, type SendDeps } from '../src/api/sendAppointments';
+import { sendAppointments, signOut, testAppointmentsConnection, TOKEN_KEY, type FetchDeps, type SendDeps } from '../src/api/sendAppointments';
 import { listPendingRequests, markEhrConfirmation, markRequestCancelled, markRequestScheduled } from '../src/api/pendingRequests';
 import { fetchEyefinityLogin } from '../src/api/eyefinityLogin';
 import { loadSettings } from '../src/settings/settingsStore';
@@ -6,6 +6,9 @@ import { createRunner, findEyefinityTab } from '../src/ehrRunner/runner';
 import { runCalendarSync } from '../src/ehrRunner/calendarSync';
 import { STAGES_KEY } from '../src/ehrRunner/runState';
 import { EMPTY_CONNECTION, keepConnected, type ConnectionState } from '../src/login/keepConnected';
+import { isAllowedWebappOrigin } from '../src/webappOrigin';
+import { acceptWebappTab, addWebappTab, connectViaWebapp, WEBAPP_TABS_KEY, type ConnectWebappDeps } from '../src/login/connectWebapp';
+import { linkSession, linkStatus, unlinkSession, type LinkDeps } from '../src/login/linkSession';
 import type { FetchAppointmentsResponse } from '../src/messages';
 import {
   isMarkRequestCancelledRequest,
@@ -17,9 +20,17 @@ import {
   isMarkRequestScheduledRequest,
   isEhrStatusRequest,
   isSearchEhrPatientsRequest,
-  isAppointmentsSignInRequest,
   isSendAppointmentsRequest,
   isBookInEhrRequest,
+  isLinkSessionRequest,
+  isWebappTabRequest,
+  isConnectWebappRequest,
+  type ConnectWebappResponse,
+  isLinkStatusRequest,
+  isUnlinkSessionRequest,
+  type LinkSessionResponse,
+  type LinkStatusResponse,
+  type UnlinkSessionResponse,
   isRunEhrTaskRequest,
   isEhrTaskStatusRequest,
   isOpenEyefinityRequest,
@@ -31,7 +42,6 @@ import {
   type BookInEhrResponse,
   type MarkEhrConfirmationResponse,
   isTestAppointmentsConnectionRequest,
-  type AppointmentsSignInResponse,
   type FetchPendingRequestsResponse,
   type MarkRequestScheduledResponse,
   type EhrStatusResponse,
@@ -105,6 +115,29 @@ const runner = createRunner(sendDeps, (watching) =>
   ),
 );
 
+// Tab ids of open web-app pages, reported by their page bridge (WEBAPP_TAB); Connect reloads one of them.
+const readWebappTabs = async () => ((await browser.storage.session.get(WEBAPP_TABS_KEY))[WEBAPP_TABS_KEY] as number[] | undefined) ?? [];
+const connectDeps: ConnectWebappDeps = {
+  readIds: readWebappTabs,
+  writeIds: (ids) => browser.storage.session.set({ [WEBAPP_TABS_KEY]: ids }),
+  reloadAndFocus: async (tabId) => {
+    const { windowId } = await browser.tabs.get(tabId); // throws when the tab is gone
+    await browser.tabs.reload(tabId);
+    await browser.tabs.update(tabId, { active: true });
+    await browser.windows.update(windowId, { focused: true });
+  },
+};
+
+const linkDeps: LinkDeps = {
+  setToken: sendDeps.setToken,
+  getToken: sendDeps.getToken,
+  writeConnection: (state) => browser.storage.session.set({ [CONNECTION_KEY]: state }),
+  armLogin,
+  heal: () => void heal(),
+  enqueueSync: () => void runner.enqueueSync(),
+  signOut: () => signOut(sendDeps),
+};
+
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
@@ -138,7 +171,10 @@ export default defineBackground(() => {
 
   // Every minute, and as soon as a tab closes: Eyefinity's window reopened and signed in again if needed.
   browser.alarms.create(HEAL_ALARM, { periodInMinutes: 1, delayInMinutes: 1 });
-  browser.tabs.onRemoved.addListener(() => void heal());
+  browser.tabs.onRemoved.addListener((tabId) => {
+    void heal();
+    void readWebappTabs().then((ids) => (ids.includes(tabId) ? connectDeps.writeIds(ids.filter((x) => x !== tabId)) : undefined));
+  });
 
   runner.resume(); // the background restarted: carry on with anything left waiting
 
@@ -159,11 +195,44 @@ export default defineBackground(() => {
       // From the web app: the desk just booked (or confirmed) this. The runner does it in the open Eyefinity tab now,
       // panel open or not, then shows the web app's tab again.
       (async (): Promise<BookInEhrResponse> => {
-        if (!(await sendDeps.getToken())) return { ok: false, error: "ChartFill is signed out. Open ChartFill and sign in with the extension's code." };
+        if (!(await sendDeps.getToken())) return { ok: false, error: "ChartFill is not connected. Sign in to the Dr. Priya web app (or refresh it) to connect." };
         if (!(await findEyefinityTab())) return { ok: false, error: 'Eyefinity is not open in this browser. Open Appointments > Calendar there.' };
         await runner.enqueue(message.id, { returnTabId: _sender.tab?.id });
         return { ok: true };
       })().then(sendResponse, (error) => sendResponse({ ok: false, error: errorMessage(error) }));
+      return true;
+    }
+
+    if (isWebappTabRequest(message)) {
+      const id = acceptWebappTab(_sender, import.meta.env.DEV);
+      if (id !== null) void readWebappTabs().then((ids) => connectDeps.writeIds(addWebappTab(ids, id)));
+      return undefined;
+    }
+
+    if (isConnectWebappRequest(message)) {
+      // From the side panel's Connect button.
+      (async (): Promise<ConnectWebappResponse> => {
+        try {
+          return { ok: true, result: await connectViaWebapp(connectDeps) };
+        } catch (error) {
+          return { ok: false, error: errorMessage(error) };
+        }
+      })().then(sendResponse);
+      return true;
+    }
+
+    if (isLinkSessionRequest(message) || isLinkStatusRequest(message) || isUnlinkSessionRequest(message)) {
+      // From the web app's page (webapp-bridge.content.ts) only: a content script on an allowed web-app origin.
+      const fromWebapp = Boolean(_sender.tab) && Boolean(_sender.url) && isAllowedWebappOrigin(new URL(_sender.url!).origin, import.meta.env.DEV);
+      (async (): Promise<LinkSessionResponse | LinkStatusResponse | UnlinkSessionResponse> => {
+        try {
+          if (isLinkSessionRequest(message)) return await linkSession(message.token, fromWebapp, linkDeps);
+          if (isLinkStatusRequest(message)) return await linkStatus(fromWebapp, linkDeps);
+          return await unlinkSession(fromWebapp, linkDeps);
+        } catch (error) {
+          return { ok: false, error: errorMessage(error) };
+        }
+      })().then(sendResponse);
       return true;
     }
 
@@ -251,18 +320,6 @@ export default defineBackground(() => {
       (async (): Promise<SendAppointmentsResponse> => {
         try {
           return { ok: true, ...(await sendAppointments(message.export, sendDeps)) };
-        } catch (error) {
-          return { ok: false, error: errorMessage(error) };
-        }
-      })().then(sendResponse);
-      return true;
-    }
-
-    if (isAppointmentsSignInRequest(message)) {
-      (async (): Promise<AppointmentsSignInResponse> => {
-        try {
-          await signIn(message.code, sendDeps);
-          return { ok: true };
         } catch (error) {
           return { ok: false, error: errorMessage(error) };
         }

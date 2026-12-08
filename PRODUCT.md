@@ -28,7 +28,7 @@ The safety design is the product: an ambiguous or missing field is skipped and f
 ## Operating Context
 
 - Target: Eyefinity Encompass at `pm.eyefinity.com` only. Tabs today: Eyefinity tasks (bookings, moves and cancels from the scheduling web app to carry into Eyefinity), Appointments (send the calendar to the server), Settings. The Fill tab (capture a page's fields and fill them from a server) was removed on 2026-11-30; exam data entry will get its own tab.
-- Server: `dr-app-api`. Sign-in as FrontDesk with the app lock code; the token lives in session storage.
+- Server: `dr-app-api`. No sign-in of its own: the web app hands the extension its session when staff sign in (docs/api-contract.md, "Web app link"); the token lives in session storage.
 - Sibling apps: the iPad check-in app and the scheduling web app (`appointment-web`).
 
 ## Capabilities and Constraints

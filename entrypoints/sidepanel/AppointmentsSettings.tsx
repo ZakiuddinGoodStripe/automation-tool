@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { TOKEN_KEY } from '@/src/api/sendAppointments';
-import type { AppointmentsSignInResponse, SendAppointmentsResponse } from '@/src/messages';
+import type { SendAppointmentsResponse } from '@/src/messages';
 import { validateEndpoint, type Settings } from '@/src/settings/settings';
 import { saveSettings } from '@/src/settings/settingsStore';
 
@@ -11,10 +11,9 @@ interface Props {
   onSaved(next: Settings): void;
 }
 
-/** Where exported appointments are sent. The front-desk operator signs in with their code; only the resulting session token is kept, until the browser closes. */
+/** Where exported appointments are sent. The session itself comes from the Dr. Priya web app; the token is kept only until the browser closes. */
 function AppointmentsSettings({ settings, onSaved }: Props) {
   const [url, setUrl] = useState(settings.appointmentsUrl);
-  const [code, setCode] = useState('');
   const [signedIn, setSignedIn] = useState(false);
   const [notice, setNotice] = useState<Notice>(null);
   const [busy, setBusy] = useState(false);
@@ -51,24 +50,6 @@ function AppointmentsSettings({ settings, onSaved }: Props) {
       setUrl(next.appointmentsUrl);
       onSaved(next);
       setNotice({ kind: 'ok', text: 'Saved.' });
-    } catch (err) {
-      setNotice({ kind: 'bad', text: err instanceof Error ? err.message : String(err) });
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function signIn() {
-    setNotice(null);
-    setBusy(true);
-    try {
-      const res = (await browser.runtime.sendMessage({ type: 'APPOINTMENTS_SIGN_IN', code })) as AppointmentsSignInResponse;
-      if (res.ok) {
-        setCode('');
-        setNotice({ kind: 'ok', text: 'Signed in.' });
-      } else {
-        setNotice({ kind: 'bad', text: res.error });
-      }
     } catch (err) {
       setNotice({ kind: 'bad', text: err instanceof Error ? err.message : String(err) });
     } finally {
@@ -114,33 +95,11 @@ function AppointmentsSettings({ settings, onSaved }: Props) {
             className="secondary"
             onClick={test}
             disabled={busy || dirty || !settings.appointmentsUrl || !signedIn}
-            title={dirty ? 'Save first' : !signedIn ? 'Sign in first' : undefined}
+            title={dirty ? 'Save first' : !signedIn ? 'Not connected' : undefined}
           >
             Test connection
           </button>
         </div>
-      </section>
-
-      <section className="settings-block" aria-labelledby="signin-h">
-        <h2 id="signin-h">Sign in {signedIn && <em className="saved">Signed in</em>}</h2>
-        <label className="field">
-          <span>Front-desk code</span>
-          <input
-            type="password"
-            placeholder={signedIn ? 'Type to sign in again' : "Enter the extension's code"}
-            value={code}
-            onChange={(e) => setCode(e.target.value)}
-            onKeyDown={(e) => e.key === 'Enter' && !busy && !dirty && settings.appointmentsUrl && code && void signIn()}
-            autoComplete="off"
-            spellCheck={false}
-          />
-        </label>
-        <div className="actions">
-          <button className="primary" onClick={signIn} disabled={busy || dirty || !settings.appointmentsUrl || !code}>
-            Sign in
-          </button>
-        </div>
-        {!settings.appointmentsUrl && <p className="hint">Save the server address first.</p>}
       </section>
 
       {notice && <p className={notice.kind === 'ok' ? 'msg ok' : 'msg bad'} role={notice.kind === 'ok' ? 'status' : 'alert'}>{notice.text}</p>}

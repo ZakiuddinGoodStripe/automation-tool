@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { pickPaymentMode, sendAppointments, signIn, testAppointmentsConnection, toCheckIn, SendAppointmentsError, type SendDeps } from './sendAppointments';
+import { pickPaymentMode, sendAppointments, signOut, testAppointmentsConnection, toCheckIn, SendAppointmentsError, type SendDeps } from './sendAppointments';
 import { buildExport, type Appointment } from '../appointments/appointments';
 import { DEFAULT_SETTINGS, type Settings } from '../settings/settings';
 
@@ -131,7 +131,7 @@ describe('sendAppointments', () => {
     const f = spy as unknown as typeof fetch;
     const p = payload([appt()]);
     expect(await failure(sendAppointments(p, deps({ settings: DEFAULT_SETTINGS, fetch: f })))).toMatch(/appointments service URL/);
-    expect(await failure(sendAppointments(p, deps({ token: null, fetch: f })))).toMatch(/Sign in to the appointments service/);
+    expect(await failure(sendAppointments(p, deps({ token: null, fetch: f })))).toMatch(/not connected/);
     expect(await failure(sendAppointments(p, deps({ hasPermission: async () => false, fetch: f })))).toMatch(/not allowed to contact svc\.example/);
     expect(await failure(sendAppointments(p, deps({ settings: { ...configured, appointmentsUrl: 'http://svc.example' }, fetch: f })))).toMatch(/https/);
     expect(spy).not.toHaveBeenCalled();
@@ -141,7 +141,7 @@ describe('sendAppointments', () => {
     const withStatus = (status: number) => deps({ fetch: (async () => json({ secret: 'Jane Doe' }, status)) as unknown as typeof fetch });
     const p = payload([appt()]);
     const d401 = withStatus(401);
-    expect(await failure(sendAppointments(p, d401))).toMatch(/Sign in again/);
+    expect(await failure(sendAppointments(p, d401))).toMatch(/not connected/);
     expect(d401.store.token).toBeNull();
     const server = await failure(sendAppointments(p, withStatus(503)));
     expect(server).toMatch(/HTTP 503/);
@@ -186,27 +186,19 @@ describe('patient details in the check-in', () => {
   });
 });
 
-describe('signIn', () => {
-  const login = (status: number, body: unknown = { token: 'new-tok', expiresAt: '2026-11-17T04:12:00Z' }) =>
-    vi.fn(async (_u: string, _i: RequestInit) => json(body, status));
-
-  it('posts the Extension role and code without a token, and keeps the returned token', async () => {
-    const spy = login(200);
-    const d = deps({ token: null, fetch: spy as unknown as typeof fetch });
-    await signIn('the-code', d);
+describe('signOut', () => {
+  it('posts to logout with the bearer token', async () => {
+    const spy = vi.fn(async (_u: string, _i: RequestInit) => new Response(null, { status: 204 }));
+    await signOut(deps({ fetch: spy as unknown as typeof fetch }));
     const [url, init] = spy.mock.calls[0]!;
-    expect(url).toBe('https://svc.example/api/auth/login');
+    expect(url).toBe('https://svc.example/api/auth/logout');
     expect(init.method).toBe('POST');
-    expect(JSON.parse(String(init.body))).toEqual({ role: 'Extension', code: 'the-code' });
-    expect(init.headers).not.toHaveProperty('Authorization');
-    expect(d.store.token).toBe('new-tok');
+    expect((init.headers as Record<string, string>).Authorization).toBe('Bearer tok-123');
   });
 
-  it('keeps nothing and says why when the code is wrong or the answer is odd', async () => {
-    const wrong = deps({ token: null, fetch: login(401, { statusCode: 401, errorMessage: 'Invalid role or code.' }) as unknown as typeof fetch });
-    expect(await failure(signIn('x', wrong))).toMatch(/Wrong code/);
-    expect(wrong.store.token).toBeNull();
-    expect(await failure(signIn('x', deps({ fetch: login(429, {}) as unknown as typeof fetch })))).toMatch(/Too many/);
-    expect(await failure(signIn('x', deps({ token: null, fetch: login(200, {}) as unknown as typeof fetch })))).toMatch(/unexpected/);
+  it('calls nothing when there is no token', async () => {
+    const spy = vi.fn();
+    await signOut(deps({ token: null, fetch: spy as unknown as typeof fetch }));
+    expect(spy).not.toHaveBeenCalled();
   });
 });

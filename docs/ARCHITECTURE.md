@@ -41,7 +41,7 @@ no API, so the extension works on its pages. It has no backend or database of it
 | Web app bridge | `entrypoints/webapp-bridge.content.ts` | Runs on `appointment-web`'s pages (`ALLOWED_ORIGINS`: `https://scheduler.drpriya.com`, `http://localhost:5173`, `http://127.0.0.1:5173`); relays patient searches to the background, which forwards them to the open Eyefinity tab |
 | Background worker | `entrypoints/background.ts` | The only place that calls a server and holds keys or tokens |
 
-Settings and the activity log live in `chrome.storage.local`; the appointments sign-in token lives in
+Settings and the activity log live in `chrome.storage.local`; the session token the web app hands over lives in
 `chrome.storage.session` and is cleared when the browser closes. Server access is requested at runtime for the one
 host the operator saves; it is never granted up front.
 
@@ -170,7 +170,7 @@ week being viewed.
 - `src/appointments/appointments.ts` filters out non-appointments ("Closed", exceptions have no `PatientId`), takes
   names and times from structured fields, and parses the card text for exam type, age, insurances and status lines.
 - `content.ts` relays `FETCH_APPOINTMENTS` between the side panel and the bridge (JSON strings in CustomEvents).
-- **Send:** the operator signs in to `dr-app-api` as `FrontDesk` (role code, `POST /api/auth/login`), then
+- **Send:** the web app links the extension's session when staff sign in (`LINK`), then
   `GET /api/patient-check-in/static-options` supplies the required payment mode and each appointment is posted as a
   check-in to `POST /api/patient-check-in/save`. Before that, the bridge reads each patient's summary from Eyefinity
   (read-only) so contact details and date of birth go with the check-in. The EHR's appointment id goes as

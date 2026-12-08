@@ -135,6 +135,14 @@ export function toDateKey(d: Date): string {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 }
 
+/** The clinic (Naples, Florida) is on Eastern time: its "today" is not the PC's, whatever the PC is set to. */
+export const CLINIC_TZ = 'America/New_York';
+
+/** yyyy-mm-dd of an instant on the clinic's Eastern calendar. */
+export function clinicDayKey(d: Date): string {
+  return new Intl.DateTimeFormat('en-CA', { timeZone: CLINIC_TZ, year: 'numeric', month: '2-digit', day: '2-digit' }).format(d);
+}
+
 const toTime = (d: Date) => `${pad(d.getHours())}:${pad(d.getMinutes())}`;
 
 /** Parses `YYYY-MM-DD` as a local date; null if malformed. */

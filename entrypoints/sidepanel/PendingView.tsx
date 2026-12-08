@@ -6,7 +6,7 @@ import { nextLabel } from '@/src/ehrRunner/runner';
 import { EMPTY_RUN_STATE, readRunState, RUN_STATE_KEY, STAGES_KEY, SYNC_JOB, type RunState, type Stage } from '@/src/ehrRunner/runState';
 import type { Settings } from '@/src/settings/settings';
 import { FieldReport } from './ResultRow';
-import { showEyefinity, type Connection } from './connection';
+import { connectWebapp, showEyefinity, type Connection } from './connection';
 import { Chip, Icon, Keys } from './ui';
 
 async function getActiveTabId(): Promise<number> {
@@ -68,7 +68,7 @@ function Progress({ stage }: { stage: Stage | undefined }) {
 function Checklist({ conn, onSettings }: { conn: Connection; onSettings: () => void }) {
   const items = [
     { done: conn.server, what: 'Connect the server', fix: 'Open Settings', act: onSettings },
-    { done: conn.signedIn, what: "Sign in with the extension's code", fix: 'Open Settings', act: onSettings },
+    { done: conn.signedIn, what: 'Sign in to the Dr. Priya web app to connect ChartFill', fix: undefined as string | undefined, act: undefined as (() => void) | undefined },
     { done: conn.eyefinity === 'calendar', what: 'Open Appointments > Calendar in Eyefinity', fix: conn.eyefinity === 'closed' ? 'Open Eyefinity' : 'Show Eyefinity', act: () => void showEyefinity(conn.eyefinityTabId) },
   ];
   return (
@@ -83,7 +83,7 @@ function Checklist({ conn, onSettings }: { conn: Connection; onSettings: () => v
               {it.what}
               <span className="sr">{it.done ? ' (done)' : ' (to do)'}</span>
             </span>
-            {!it.done && <button onClick={it.act}>{it.fix}</button>}
+            {!it.done && it.fix && <button onClick={it.act}>{it.fix}</button>}
           </li>
         ))}
       </ol>
@@ -230,9 +230,10 @@ function PendingView({ settings, conn, onCount, onSettings }: { settings: Settin
     return (
       <div className="state-box">
         <Icon name="lock" size={24} />
-        <h2>{configured ? 'Signed out' : 'No server set'}</h2>
-        <p>{configured ? "Sign in with the extension's code to see the appointments waiting for Eyefinity." : 'Add the server address in Settings, then sign in.'}</p>
-        <button className="primary" onClick={onSettings}>{configured ? 'Sign in' : 'Open Settings'}</button>
+        <h2>{configured ? 'Not connected' : 'No server set'}</h2>
+        <p>{configured ? 'Sign in to the Dr. Priya web app to connect ChartFill.' : 'Add the server address in Settings, then connect.'}</p>
+        {!configured && <button className="primary" onClick={onSettings}>Open Settings</button>}
+        {configured && conn.webappTab && <button className="primary" onClick={() => void connectWebapp()}>Connect</button>}
       </div>
     );
   }

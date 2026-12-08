@@ -5,7 +5,7 @@ import AppointmentsView from './AppointmentsView';
 import PendingView from './PendingView';
 import { BrandMark } from './BrandMark';
 import AppointmentsSettings from './AppointmentsSettings';
-import { showEyefinity, useConnection, type Connection } from './connection';
+import { connectWebapp, showEyefinity, useConnection, type Connection } from './connection';
 import { EMPTY_RUN_STATE, readRunState, RUN_STATE_KEY, type RunState } from '@/src/ehrRunner/runState';
 import { Icon } from './ui';
 import './App.css';
@@ -82,10 +82,10 @@ const clock = (at: number) => new Date(at).toLocaleTimeString('en-US', { hour: '
 
 /** One line under the name: all is well, or the first thing missing and the button that fixes it. */
 function ConnectionLine({ conn, sync, onSettings }: { conn: Connection; sync: RunState['lastSync']; onSettings: () => void }) {
-  const problem: { text: string; fix: string; act: () => void } | null = !conn.server
+  const problem: { text: string; fix?: string; act?: () => void } | null = !conn.server
     ? { text: 'No server set', fix: 'Set up', act: onSettings }
     : !conn.signedIn
-      ? { text: 'Not signed in', fix: 'Sign in', act: onSettings }
+      ? conn.webappTab ? { text: 'Not connected', fix: 'Connect', act: () => void connectWebapp() } : { text: 'Not connected' }
       : conn.eyefinity === 'closed'
         ? { text: 'Eyefinity is not open', fix: 'Open Eyefinity', act: () => void showEyefinity(null) }
         : conn.eyefinity === 'open'
@@ -97,7 +97,7 @@ function ConnectionLine({ conn, sync, onSettings }: { conn: Connection; sync: Ru
       {problem ? (
         <>
           <span className="state warn"><Icon name="alert" size={15} />{problem.text}</span>
-          <button onClick={problem.act}>{problem.fix}</button>
+          {problem.fix && <button onClick={problem.act}>{problem.fix}</button>}
         </>
       ) : (
         <span className="state good"><Icon name="check-circle" size={15} />Eyefinity connected · Signed in</span>

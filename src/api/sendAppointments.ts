@@ -36,7 +36,7 @@ export interface SendAppointmentsResult {
 const hasInsurance = (v: string | null): boolean => Boolean(v && v.trim() && !/^no insurance/i.test(v.trim()));
 
 const DEFAULT_TIMEOUT_MS = 30_000;
-const LOGIN_PATH = '/api/auth/login';
+const LOGOUT_PATH = '/api/auth/logout';
 /** chrome.storage.session key for the session token: cleared when the browser closes, never written to disk. */
 export const TOKEN_KEY = 'appointmentsToken';
 
@@ -153,7 +153,7 @@ async function prepareBase(deps: FetchDeps): Promise<string> {
 export async function prepare(deps: SendDeps): Promise<Target> {
   const base = await prepareBase(deps);
   const token = await deps.getToken();
-  if (!token) throw new SendAppointmentsError('Sign in to the appointments service in Settings first.');
+  if (!token) throw new SendAppointmentsError('ChartFill is not connected. Sign in to the Dr. Priya web app (or refresh it) to connect.');
   return { base, token };
 }
 
@@ -197,26 +197,17 @@ export async function call(
 export async function rejectToken(res: Response, deps: SendDeps): Promise<void> {
   if (res.status === 401) {
     await deps.setToken(null);
-    throw new SendAppointmentsError('Your appointments sign-in has ended. Sign in again in Settings.');
+    throw new SendAppointmentsError('ChartFill is not connected. Sign in to the Dr. Priya web app (or refresh it) to connect.');
   }
   if (res.status === 403) throw new SendAppointmentsError('The appointments service refused this sign-in (HTTP 403).');
 }
 
-/** Signs in as the Extension role with the operator's code and keeps the session token. The code is not stored. */
-export async function signIn(code: string, deps: SendDeps): Promise<void> {
+/** Ends the session on the server (204). Best effort: the caller clears its own copy of the token either way. */
+export async function signOut(deps: SendDeps): Promise<void> {
+  const token = await deps.getToken();
+  if (!token) return;
   const base = await prepareBase(deps);
-  const res = await call({ base }, LOGIN_PATH, deps, { method: 'POST', body: { role: 'Extension', code } });
-  if (res.status === 401) throw new SendAppointmentsError('Wrong code, or sign-in is locked for a few minutes after too many tries.');
-  if (res.status === 429) throw new SendAppointmentsError('Too many sign-in attempts. Wait a minute and try again.');
-  if (!res.ok) throw new SendAppointmentsError(`The appointments service could not sign you in (HTTP ${res.status}).`);
-  let token: unknown;
-  try {
-    token = ((await res.json()) as { token?: unknown }).token;
-  } catch {
-    token = undefined;
-  }
-  if (typeof token !== 'string' || !token) throw new SendAppointmentsError('The appointments service sent an unexpected sign-in answer.');
-  await deps.setToken(token);
+  await call({ base, token }, LOGOUT_PATH, deps, { method: 'POST' });
 }
 
 async function loadPaymentModes(target: Target, deps: SendDeps): Promise<TextValue[]> {

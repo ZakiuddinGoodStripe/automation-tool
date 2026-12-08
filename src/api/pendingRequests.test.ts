@@ -32,12 +32,12 @@ describe('listPendingRequests', () => {
 
   it('forgets the token on 401', async () => {
     const d = deps(async () => json({}, 401));
-    await expect(listPendingRequests(d)).rejects.toThrow('sign-in has ended');
+    await expect(listPendingRequests(d)).rejects.toThrow('not connected');
     expect(d.store.token).toBeNull();
   });
 
   it('needs a sign-in', async () => {
-    await expect(listPendingRequests(deps(async () => json({}), null))).rejects.toThrow('Sign in');
+    await expect(listPendingRequests(deps(async () => json({}), null))).rejects.toThrow('not connected');
   });
 });
 

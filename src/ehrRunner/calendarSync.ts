@@ -1,5 +1,5 @@
 import type { FetchAppointmentsResponse } from '../messages';
-import { buildExport, toDateKey, type AppointmentExport } from '../appointments/appointments';
+import { buildExport, clinicDayKey, type AppointmentExport } from '../appointments/appointments';
 import type { Settings } from '../settings/settings';
 
 const DAYS_AHEAD = 6; // today and the next six days
@@ -36,8 +36,8 @@ export async function runCalendarSync(deps: CalendarSyncDeps, watching: boolean)
   if (!(await deps.isSignedIn())) return skip('Not signed in.');
   const tab = await deps.findEyefinityTab();
   if (!tab) return skip('Eyefinity is not open.');
-  const from = toDateKey(now);
-  const to = toDateKey(new Date(now.getFullYear(), now.getMonth(), now.getDate() + DAYS_AHEAD));
+  const from = clinicDayKey(now);
+  const to = new Date(Date.parse(`${from}T00:00:00Z`) + DAYS_AHEAD * 86_400_000).toISOString().slice(0, 10);
   const read = await deps.readAppointments(tab.id, from, to);
   if (!read) return { kind: 'failed', text: 'Could not read the calendar. Reload Eyefinity (F5).' };
   if (!read.ok) return /calendar is not loaded/i.test(read.error) ? skip('The calendar is not open.') : { kind: 'failed', text: read.error };

@@ -48,5 +48,7 @@ export const newPatientFormConfig: FormConfig = {
     { key: 'newPatient.language', title: 'Preferred language', selector: `select${id('preferredLanguage')}` },
     { key: 'newPatient.race', title: 'Race', selector: `select${id('race')}` },
     { key: 'newPatient.ethnicity', title: 'Ethnicity', selector: `select${id('ethnicity')}` },
+    // Communication Preferences (MU): choices Email / Mail / Phone, matched by text like the lists above.
+    { key: 'newPatient.preferredContact', title: 'Preferred contact method', selector: `select${id('communicationPreference')}` },
   ],
 };

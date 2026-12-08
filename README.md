@@ -26,8 +26,8 @@ npm run compile  # typecheck only
 The server connections go to the `dr-app-api` repo (the sibling Flutter iPad app uses the same API); patient search
 goes to Eyefinity itself. Overview of all the repos: the workspace map, `docs/architecture.md` in the parent folder (`D:/dr-priya`).
 
-- **Appointment sync (built):** Appointments tab, Send. Settings holds the `dr-app-api` URL; you sign in there with the
-  `FrontDesk` role code (the code is not stored; the session token lives in `chrome.storage.session`). Chrome asks you
+- **Appointment sync (built):** Appointments tab, Send. Settings holds the `dr-app-api` URL; there is no sign-in here: the Dr. Priya web app links
+  the extension when staff sign in to it (the session token lives in `chrome.storage.session`; when the panel says "Not connected", press Connect (shown when a web-app tab is open: it reloads that tab, so the web app links the extension) or sign in to the web app). Chrome asks you
   to allow that one host. See `src/api/sendAppointments.ts` and `app-api/docs/auth.md` in the parent folder.
 - **Eyefinity tasks (built; parts not yet run live):** the Eyefinity tasks tab (first tab, opened by default, with a count; formerly "Pending") lists what waits for Eyefinity
   (`GET /api/appointment-requests?status=approved,move_in_ehr,cancel_in_ehr`), grouped by day in time order, refreshed

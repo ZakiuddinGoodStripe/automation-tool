@@ -47,6 +47,8 @@ const page = (opts: { patientShown?: boolean } = {}) => `
       <select id="ui-id-8_referral"><option value="0">Select</option><option value="160">Doctor</option><option value="929">Friend</option><option value="90057">ZocDoc</option></select>
       <select id="ui-id-8_preferredLanguage"><option value="0">Select</option><option value="959">Declined to Specify</option><option value="440">English</option><option value="441">Spanish; Castilian</option></select>
       <select id="ui-id-8_race" multiple><option value="0">Select</option><option value="956">Declined to Specify</option><option value="431">Asian</option><option value="925">White</option></select>
+      <!-- Communication Preferences (MU), from the read-only capture of 2026-12-07 (Patient Demographics page). -->
+      <select id="ui-id-8_communicationPreference"><option value="0">Select</option><option value="2">Email</option><option value="1">Mail</option><option value="3">Phone</option></select>
       <select id="ui-id-8_ethnicity"><option value="0">Select</option><option value="958">Declined to Specify</option><option value="424">Hispanic Or Latino</option><option value="422">Not Hispanic Or Latino</option></select>
       <input id="ui-id-8_medicalRecordNumber" class="form-control" type="text">
       <input type="password" id="password">
@@ -67,6 +69,7 @@ const request: PendingRequest = {
     details: {
       title: 'Dr', middleInitial: 'Q', suffix: 'Jr.', preferredName: 'Annie', addressLine2: 'Apt 4', birthSex: 'female', phoneType: 'work',
       referredBy: 'Friend', language: 'Spanish; Castilian', race: 'Asian', ethnicity: 'Hispanic Or Latino',
+      preferredContact: 'phone',
     },
   },
   appointment: { type: 'Comprehensive Exam - New', provider: 'Bhuta, Priya', date: '2026-12-01', startTime: '09:00', endTime: '09:30' },
@@ -129,6 +132,7 @@ describe('new patient form (real form structure)', () => {
     expect(shown('ui-id-8_preferredLanguage')).toBe('Spanish; Castilian');
     expect([...(document.getElementById('ui-id-8_race') as HTMLSelectElement).selectedOptions].map((o) => o.text)).toEqual(['Asian']);
     expect(shown('ui-id-8_ethnicity')).toBe('Hispanic Or Latino');
+    expect(shown('ui-id-8_communicationPreference')).toBe('Phone');
 
     for (const id of ['ui-id-6_lastName', 'ui-id-6_firstName', 'ui-id-6_dateOfBirth', 'ui-id-6_zipCode']) expect(val(id)).toBe('');
   });
@@ -203,9 +207,9 @@ describe('toPatientFormValues', () => {
     expect(old['newPatient.suffix']).toBe('Jr.');
     expect(v['newPatient.preferredName']).toBeUndefined();
     // A request made before these were asked has none of them: nothing is sent, so the operator picks them.
-    const { referredBy: _r, language: _l, race: _x, ethnicity: _e, ...before } = request.patient.details!;
+    const { referredBy: _r, language: _l, race: _x, ethnicity: _e, preferredContact: _p, ...before } = request.patient.details!;
     const none = toPatientFormValues({ ...request, patient: { ...request.patient, details: before } });
-    for (const k of ['referredBy', 'language', 'race', 'ethnicity']) expect(none[`newPatient.${k}`]).toBeUndefined();
+    for (const k of ['referredBy', 'language', 'race', 'ethnicity', 'preferredContact']) expect(none[`newPatient.${k}`]).toBeUndefined();
     expect(v['newPatient.suffix']).toBe('III');
     expect(toPatientFormValues(request)['newPatient.suffix']).toBe('Jr.');
   });

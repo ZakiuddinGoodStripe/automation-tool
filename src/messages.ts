@@ -107,22 +107,6 @@ export function isSendAppointmentsRequest(message: unknown): message is SendAppo
   );
 }
 
-export interface AppointmentsSignInRequest {
-  type: 'APPOINTMENTS_SIGN_IN';
-  code: string;
-}
-
-export type AppointmentsSignInResponse = { ok: true } | { ok: false; error: string };
-
-export function isAppointmentsSignInRequest(message: unknown): message is AppointmentsSignInRequest {
-  return (
-    typeof message === 'object' &&
-    message !== null &&
-    (message as { type?: unknown }).type === 'APPOINTMENTS_SIGN_IN' &&
-    typeof (message as { code?: unknown }).code === 'string'
-  );
-}
-
 export interface TestAppointmentsConnectionRequest {
   type: 'TEST_APPOINTMENTS_CONNECTION';
 }
@@ -427,6 +411,50 @@ export interface OpenEyefinityRequest {
 export type OpenEyefinityResponse = { ok: true; opened: boolean } | { ok: false; error: string };
 export const isOpenEyefinityRequest = (m: unknown): m is OpenEyefinityRequest =>
   typeof m === 'object' && m !== null && (m as { type?: unknown }).type === 'OPEN_EYEFINITY';
+
+/** Web app page bridge -> background: "this tab is the web app" (the background remembers its id so Connect can reload it). */
+export interface WebappTabRequest {
+  type: 'WEBAPP_TAB';
+}
+export const isWebappTabRequest = (m: unknown): m is WebappTabRequest =>
+  typeof m === 'object' && m !== null && (m as { type?: unknown }).type === 'WEBAPP_TAB';
+
+/** Side panel -> background: reload and show the web app's tab, so it links the extension when staff are signed in. */
+export interface ConnectWebappRequest {
+  type: 'CONNECT_WEBAPP';
+}
+export type ConnectWebappResponse = { ok: true; result: 'reloaded' | 'not-found' } | { ok: false; error: string };
+export const isConnectWebappRequest = (m: unknown): m is ConnectWebappRequest =>
+  typeof m === 'object' && m !== null && (m as { type?: unknown }).type === 'CONNECT_WEBAPP';
+
+/** Web app -> background (through webapp-bridge.content.ts): hand over the Extension session the web app got when staff signed in. */
+export interface LinkSessionRequest {
+  type: 'LINK_SESSION';
+  token: string;
+}
+export type LinkSessionResponse = { ok: true } | { ok: false; error: string };
+export const MAX_LINK_TOKEN_LENGTH = 200;
+export const isLinkSessionRequest = (m: unknown): m is LinkSessionRequest => {
+  if (typeof m !== 'object' || m === null || (m as { type?: unknown }).type !== 'LINK_SESSION') return false;
+  const token = (m as { token?: unknown }).token;
+  return typeof token === 'string' && token.length > 0 && token.length <= MAX_LINK_TOKEN_LENGTH;
+};
+
+/** Web app -> background: does the extension hold an API token (is it linked)? */
+export interface LinkStatusRequest {
+  type: 'LINK_STATUS';
+}
+export type LinkStatusResponse = { ok: true; linked: boolean } | { ok: false; error: string };
+export const isLinkStatusRequest = (m: unknown): m is LinkStatusRequest =>
+  typeof m === 'object' && m !== null && (m as { type?: unknown }).type === 'LINK_STATUS';
+
+/** Web app -> background: staff signed out; end the extension's session. */
+export interface UnlinkSessionRequest {
+  type: 'UNLINK_SESSION';
+}
+export type UnlinkSessionResponse = { ok: true } | { ok: false; error: string };
+export const isUnlinkSessionRequest = (m: unknown): m is UnlinkSessionRequest =>
+  typeof m === 'object' && m !== null && (m as { type?: unknown }).type === 'UNLINK_SESSION';
 
 /** Eyefinity sign-in page -> background: the login to type. Answered only to that page, once, shortly after Sync Eyefinity. */
 export interface EyefinityLoginRequest {

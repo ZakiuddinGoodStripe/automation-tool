@@ -42,6 +42,7 @@ export interface PendingRequest {
       language?: string;
       race?: string;
       ethnicity?: string;
+      preferredContact?: '' | 'email' | 'mail' | 'phone'; // the web app's words; Eyefinity's list says Email / Mail / Phone
     };
   };
   appointment: { type: string; provider: string; date: string; startTime: string; endTime: string; notes?: string };
@@ -182,6 +183,7 @@ export function toPatientFormValues(r: PendingRequest): Record<string, FieldValu
     'newPatient.language': d.language?.trim() ?? '',
     'newPatient.race': d.race?.trim() ?? '',
     'newPatient.ethnicity': d.ethnicity?.trim() ?? '',
+    'newPatient.preferredContact': d.preferredContact ? d.preferredContact.charAt(0).toUpperCase() + d.preferredContact.slice(1) : '',
   };
   return Object.fromEntries(Object.entries(values).filter(([, v]) => v));
 }

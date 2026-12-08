@@ -127,9 +127,41 @@ Settings choose **Live**, enter that URL and key, save, then **Test connection**
 # Appointment sync
 
 Not part of this contract. The extension sends appointments to `dr-app-api` as check-ins, using that API's own
-login (`POST /api/auth/login`, role `FrontDesk` and the operator's code, bearer token back), then
-`GET /api/patient-check-in/static-options` (to pick the required `paymentMode`) and one `POST /api/patient-check-in/save`
-per appointment, with the EHR appointment id as `externalAppointmentId`. The Pending tab uses the same sign-in for
-`GET /api/appointment-requests?status=approved` and `POST /api/appointment-requests/{id}/scheduled`. See
+Extension-role session (handed over by the web app, see "Web app link" below; the extension has no sign-in of its own; bearer token;
+every call below is refused with 403 for any other role, see `app-api/docs/auth.md` "Roles per route"), then
+`GET /api/patient-check-in/static-options` (to pick the required `paymentMode`) and one `POST /api/patient-check-in/sync`
+with the whole read: `{ from, to, appointments }` (`from`/`to` `yyyy-MM-dd`, each appointment the `/save` body with the EHR
+appointment id as `externalAppointmentId`, the EHR patient id as `externalPatientId` and the calendar resource (provider column) id as `ehrResourceId` and the provider's name as the Resource box shows it as `ehrProvider` (only when it shows exactly one; the calendar loads one provider at a time), each omitted when unknown, without `status`, which the server ignores). The background runs it on a `chrome.alarms` timer every 5
+minutes as a job in the runner's queue, so it never overlaps a booking task and needs no side panel; it skips a turn while a booking is
+in progress. The server records each committed sync, and the web app and iPad show its age (`GET /api/patient-check-in/sync/latest`). The server treats the range as complete: `Scheduled` visits in the range that are
+missing from it are marked removed (kept, left out of the day's list) and come back if a later read lists them; a `scheduled` booking request whose appointment Eyefinity shows at another date or time (24h `HH:mm`) takes that slot. So a read with incomplete weeks is never sent. Answer `{ received, saved, removed, failed, checkInIds }`.
+The sync never overwrites what the patient confirmed at check-in once a visit is past `Scheduled`. The Pending tab uses the same session for
+`GET /api/appointment-requests?status=approved` and `POST /api/appointment-requests/{id}/scheduled` (body `{ externalAppointmentId, confirmation?, slot }`, where `slot` is the request's `appointment` `{ type, provider, date, startTime, endTime }` exactly as the extension filled it; the service turns a slot that staff changed meanwhile into a move task, and a request cancelled meanwhile into a cancel task). Before each run on an `approved` request (before any slot is opened) the runner calls
+`POST /api/appointment-requests/{id}/claim` with `{ clientId }`, a random id kept once per browser in `storage.local`
+(`chartfill.clientId`). **200**: go on (the 10-minute lease is renewed). **409**: another browser is booking it (or it is no longer
+`approved`); the runner stops with a note and opens nothing. 404: the request is gone. See
 `app-api/docs/api.md` and `app-api/docs/auth.md` in the parent folder, and `src/api/sendAppointments.ts`,
 `src/api/pendingRequests.ts`.
+
+## Eyefinity login
+
+`GET /api/eyefinity-login` with the Extension bearer token: `200 { officeId, username, password }` (not cached), or **503** when
+the service has none set. Used once by the background when Eyefinity's sign-in page loads just after Sync Eyefinity; typed into
+the page, never stored. Full description: `app-api/docs/api.md`, "Eyefinity login".
+
+## Web app link (one sign-in)
+
+Staff sign in to the web app only. The web app calls `POST /api/auth/extension-session` (its own staff token) and gets an
+Extension-role session token, same shape as `/login`. It hands that token to the extension through the page bridge
+(`webapp-bridge.content.ts`, page source `drpriya-web`, replies source `chartfill`, `id` echoed):
+
+- `LINK_STATUS` -> `LINK_STATUS_RESULT` `{ ok: true, linked }` (`linked` = the background holds a token).
+- `LINK { token }` -> `LINK_RESULT` `{ ok: true }`. The token must be a non-empty string of at most 200 characters, else
+  `{ ok: false, error: 'The request was malformed.' }`. The background accepts it only from a content script on an allowed
+  web-app origin, keeps it in `chrome.storage.session`, then behaves as after Sync Eyefinity: keeps Eyefinity open and signed in
+  (unfocused window), and syncs at once and every 5 minutes.
+- `UNLINK` -> `UNLINK_RESULT` `{ ok: true }`. The background calls `POST /api/auth/logout` with the bearer token (204; errors
+  ignored), forgets the token and stops keeping Eyefinity connected. The Eyefinity window is left open.
+
+The extension has no code sign-in of its own any more. Without a linked token the panel says "Not connected"; signing in to the web app
+(or reloading its page while signed in) links it again. The panel's Connect button (shown only while a web-app tab is open) reloads and focuses that tab; the bridge reports its tab with `WEBAPP_TAB` on load and the background remembers the tab ids in `chrome.storage.session`, so no tab-URL permission is needed. The token is never logged.

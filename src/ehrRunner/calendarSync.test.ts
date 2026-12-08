@@ -3,7 +3,7 @@ import { runCalendarSync, type CalendarSyncDeps } from './calendarSync';
 import { DEFAULT_SETTINGS } from '../settings/settings';
 import type { Appointment } from '../appointments/appointments';
 
-const NOW = new Date(2026, 10, 30, 9, 0, 0); // Mon 30 Nov 2026, local
+const NOW = new Date('2026-11-30T14:00:00Z'); // Mon 30 Nov 2026, 09:00 Eastern, whatever the PC's zone
 const appt = { appointmentId: '1' } as Appointment;
 
 function make(over: Partial<CalendarSyncDeps> = {}) {

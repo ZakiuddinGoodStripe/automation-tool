@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
+import { WEBAPP_TABS_KEY } from '@/src/login/connectWebapp';
 import { TOKEN_KEY } from '@/src/api/sendAppointments';
 import type { CheckCalendarResponse } from '@/src/messages';
 import type { Settings } from '@/src/settings/settings';
@@ -13,6 +14,8 @@ export interface Connection {
   ready: boolean;
   server: boolean;
   signedIn: boolean;
+  /** A web-app tab is open, so Connect can reload it. */
+  webappTab: boolean;
   eyefinity: EyefinityState;
   /** The Eyefinity tab to bring forward, when there is one. */
   eyefinityTabId: number | null;
@@ -38,12 +41,14 @@ async function readEyefinity(): Promise<{ state: EyefinityState; tabId: number |
 /** What the Eyefinity tasks tab needs: a server, a sign-in, and the Eyefinity calendar open. Read-only; refreshed every 10 s. */
 export function useConnection(settings: Settings): Connection {
   const [signedIn, setSignedIn] = useState(false);
+  const [webappTab, setWebappTab] = useState(false);
   const [ready, setReady] = useState(false);
   const [eyefinity, setEyefinity] = useState<{ state: EyefinityState; tabId: number | null }>({ state: 'closed', tabId: null });
 
   const refresh = useCallback(() => {
     void Promise.all([
       browser.storage.session.get(TOKEN_KEY).then((s) => setSignedIn(Boolean(s[TOKEN_KEY])), () => undefined),
+      browser.storage.session.get(WEBAPP_TABS_KEY).then((s) => setWebappTab(((s[WEBAPP_TABS_KEY] as number[] | undefined) ?? []).length > 0), () => undefined),
       readEyefinity().then(setEyefinity, () => undefined),
     ]).then(() => setReady(true));
   }, []);
@@ -52,7 +57,7 @@ export function useConnection(settings: Settings): Connection {
     refresh();
     const timer = setInterval(refresh, 10_000);
     const onChanged = (changes: Record<string, unknown>, area: string) => {
-      if (area === 'session' && TOKEN_KEY in changes) refresh();
+      if (area === 'session' && (TOKEN_KEY in changes || WEBAPP_TABS_KEY in changes)) refresh();
     };
     browser.storage.onChanged.addListener(onChanged);
     return () => {
@@ -61,11 +66,16 @@ export function useConnection(settings: Settings): Connection {
     };
   }, [refresh]);
 
-  return { ready, server: Boolean(settings.appointmentsUrl), signedIn, eyefinity: eyefinity.state, eyefinityTabId: eyefinity.tabId, refresh };
+  return { ready, server: Boolean(settings.appointmentsUrl), signedIn, webappTab, eyefinity: eyefinity.state, eyefinityTabId: eyefinity.tabId, refresh };
 }
 
 /** Brings the Eyefinity tab forward, or opens Eyefinity in a new tab. */
 export async function showEyefinity(tabId: number | null): Promise<void> {
   if (tabId) await browser.tabs.update(tabId, { active: true });
   else await browser.tabs.create({ url: EYEFINITY_URL });
+}
+
+/** Reloads and shows the web app's tab so it links the extension again. */
+export async function connectWebapp(): Promise<void> {
+  await browser.runtime.sendMessage({ type: 'CONNECT_WEBAPP' }).catch(() => undefined);
 }

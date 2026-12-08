@@ -1,12 +1,18 @@
 import {
   isBookInEhrRequest,
   isEhrTaskStatusRequest,
+  isLinkSessionRequest,
+  isLinkStatusRequest,
+  isUnlinkSessionRequest,
   isOpenEyefinityRequest,
   isReadEhrDayRequest,
   isSearchEhrPatientsRequest,
   type BookInEhrResponse,
   type EhrStatusResponse,
   type EhrTaskStatusResponse,
+  type LinkSessionResponse,
+  type LinkStatusResponse,
+  type UnlinkSessionResponse,
   type OpenEyefinityResponse,
   type ReadEhrDayResponse,
   type SearchEhrPatientsResponse,
@@ -23,12 +29,13 @@ export default defineContentScript({
   matches: ['https://scheduler.drpriya.com/*', 'http://localhost/*', 'http://127.0.0.1/*'],
   main() {
     if (!isAllowedWebappOrigin(window.location.origin, import.meta.env.DEV)) return;
+    browser.runtime.sendMessage({ type: 'WEBAPP_TAB' }).catch(() => undefined); // lets the panel's Connect find this tab
     const post = (message: Record<string, unknown>) => window.postMessage({ source: FROM_EXTENSION, ...message }, window.location.origin);
 
     window.addEventListener('message', (event) => {
       // Only this page itself, never a frame inside it.
       if (event.source !== window || event.origin !== window.location.origin) return;
-      const data = event.data as { source?: unknown; type?: unknown; id?: unknown; query?: unknown } | null;
+      const data = event.data as { source?: unknown; type?: unknown; id?: unknown; query?: unknown; token?: unknown } | null;
       if (!data || data.source !== FROM_PAGE || typeof data.id !== 'string') return;
 
       if (data.type === 'PING') {
@@ -40,6 +47,36 @@ export default defineContentScript({
           .sendMessage({ type: 'EHR_STATUS' })
           .then((response: EhrStatusResponse) => post({ type: 'STATUS_RESULT', id: data.id, response }))
           .catch(() => post({ type: 'STATUS_RESULT', id: data.id, response: { ok: false, error: 'The extension did not answer.' } }));
+        return;
+      }
+      if (data.type === 'LINK_STATUS') {
+        const request = { type: 'LINK_STATUS' };
+        if (!isLinkStatusRequest(request)) return;
+        browser.runtime
+          .sendMessage(request)
+          .then((response: LinkStatusResponse) => post({ type: 'LINK_STATUS_RESULT', id: data.id, response }))
+          .catch(() => post({ type: 'LINK_STATUS_RESULT', id: data.id, response: { ok: false, error: 'The extension did not answer.' } }));
+        return;
+      }
+      if (data.type === 'LINK') {
+        const request = { type: 'LINK_SESSION', token: data.token };
+        if (!isLinkSessionRequest(request)) {
+          post({ type: 'LINK_RESULT', id: data.id, response: { ok: false, error: 'The request was malformed.' } });
+          return;
+        }
+        browser.runtime
+          .sendMessage(request)
+          .then((response: LinkSessionResponse) => post({ type: 'LINK_RESULT', id: data.id, response }))
+          .catch(() => post({ type: 'LINK_RESULT', id: data.id, response: { ok: false, error: 'The extension did not answer.' } }));
+        return;
+      }
+      if (data.type === 'UNLINK') {
+        const request = { type: 'UNLINK_SESSION' };
+        if (!isUnlinkSessionRequest(request)) return;
+        browser.runtime
+          .sendMessage(request)
+          .then((response: UnlinkSessionResponse) => post({ type: 'UNLINK_RESULT', id: data.id, response }))
+          .catch(() => post({ type: 'UNLINK_RESULT', id: data.id, response: { ok: false, error: 'The extension did not answer.' } }));
         return;
       }
       if (data.type === 'OPEN_EYEFINITY') {

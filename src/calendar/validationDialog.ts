@@ -10,6 +10,20 @@ export interface ValidationDialog {
 }
 
 const clean = (s: string | null | undefined) => (s ?? '').replace(/\s+/g, ' ').trim();
+
+/** The text a person sees: Eyefinity keeps hidden notices in the dialog (unavailable time, required fields) that only appear when they apply. */
+function visibleText(root: HTMLElement, isShown: (el: HTMLElement) => boolean): string {
+  const parts: string[] = [];
+  const walk = (n: Node) => {
+    if (n.nodeType === 3) parts.push(n.nodeValue ?? '');
+    else if (n.nodeType === 1 && isShown(n as HTMLElement)) {
+      n.childNodes.forEach(walk);
+      parts.push(' ');
+    }
+  };
+  walk(root);
+  return clean(parts.join(''));
+}
 const FRAME = [/Appointment Validation/gi, /Please review the following items before proceeding/gi, /Go back and edit appointment/gi, /Schedule appointment/gi];
 
 /**
@@ -21,7 +35,7 @@ export function readValidationDialog(doc: Document, isShown: (el: HTMLElement) =
   const yes = doc.querySelector<HTMLElement>('#btnValidationModalYes');
   const modal = yes?.closest<HTMLElement>('.modal');
   if (yes && modal && isShown(yes)) {
-    const items = FRAME.reduce((text, re) => text.replace(re, ' '), clean(modal.textContent)).replace(/\s+/g, ' ').trim();
+    const items = FRAME.reduce((text, re) => text.replace(re, ' '), visibleText(modal, isShown)).replace(/\s+/g, ' ').trim();
     return { items: items.replace(/Edit Exception Details|Create Exception/gi, ' ').replace(/\s+/g, ' ').trim(), schedule: yes };
   }
 
@@ -38,7 +52,7 @@ export function readValidationDialog(doc: Document, isShown: (el: HTMLElement) =
     let box: HTMLElement | null = label.parentElement;
     while (box && !/Appointment Validation/i.test(box.textContent ?? '')) box = box.parentElement;
     if (!box) continue;
-    const items = FRAME.reduce((text, re) => text.replace(re, ' '), clean(box.textContent)).replace(/\s+/g, ' ').trim();
+    const items = FRAME.reduce((text, re) => text.replace(re, ' '), visibleText(box, isShown)).replace(/\s+/g, ' ').trim();
     return { items, schedule: label.closest<HTMLElement>('button, a, input, [role="button"]') ?? label };
   }
   return null;

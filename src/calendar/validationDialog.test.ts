@@ -27,6 +27,20 @@ describe('Appointment Validation dialog', () => {
     expect(isInsuranceOnly(readValidationDialog(doc, shown)!.items)).toBe(false);
   });
 
+  it('ignores notices Eyefinity keeps in the dialog but hides (the real dialog holds an unavailable-time notice and a required-fields banner)', () => {
+    const real = dialog(
+      '<div class="d-none">Required fields must be addressed before continuing</div>' +
+        '<div class="d-none">Closed/Unavailable TimesThe resource is not available for the time you\'ve chosen.</div>' +
+        '<b>Insurance</b><p>No Insurance has been entered.</p>',
+    );
+    const doc = new JSDOM(real).window.document;
+    const visible = (el: HTMLElement) => !el.closest('.d-none');
+    const d = readValidationDialog(doc, visible)!;
+    expect(isInsuranceOnly(d.items)).toBe(true);
+    // The same notice, when shown, still stops it.
+    expect(isInsuranceOnly(readValidationDialog(doc, shown)!.items)).toBe(false);
+  });
+
   it('finds a jQuery UI style dialog, with a link or an input as the button', () => {
     const ui = `<div class="ui-dialog"><div class="ui-dialog-titlebar"><span class="ui-dialog-title">Appointment Validation</span></div>
       <div class="ui-dialog-content"><div>Please review the following items before proceeding</div><strong>Insurance</strong><div>No Insurance has been entered.</div></div>

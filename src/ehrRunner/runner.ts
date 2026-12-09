@@ -509,7 +509,7 @@ export function createRunner(deps: SendDeps, runSync: (watching: boolean) => Pro
   // Options for the next run of a request, set by the patient-form watcher.
   const runOpts = new Map<string, { afterPatient?: boolean }>();
 
-  /** Runs one request's task and keeps its step-by-step trace in the run log (storage.local), newest first, for diagnosing live failures. */
+  /** Runs one request's task and keeps its step-by-step trace in the run log (storage.session, so patient names in its notes never reach the disk), newest first, for diagnosing live failures. */
   async function runOne(id: string): Promise<boolean> {
     const startedAt = Date.now();
     trace = { id, steps: [] };
@@ -527,8 +527,8 @@ export function createRunner(deps: SendDeps, runSync: (watching: boolean) => Pro
       const note = thrown ?? state.notes[id]?.text;
       const outcome = done ? 'done' : thrown ? 'error' : (state.notes[id]?.kind ?? 'error');
       try {
-        const old = ((await browser.storage.local.get(RUN_LOG_KEY))[RUN_LOG_KEY] as unknown[] | undefined) ?? [];
-        await browser.storage.local.set({ [RUN_LOG_KEY]: [{ id, startedAt, endedAt: Date.now(), outcome, ...(note ? { note } : {}), steps }, ...old].slice(0, RUN_LOG_KEEP) });
+        const old = ((await browser.storage.session.get(RUN_LOG_KEY))[RUN_LOG_KEY] as unknown[] | undefined) ?? [];
+        await browser.storage.session.set({ [RUN_LOG_KEY]: [{ id, startedAt, endedAt: Date.now(), outcome, ...(note ? { note } : {}), steps }, ...old].slice(0, RUN_LOG_KEEP) });
       } catch {
         // The log is only a diagnostic aid.
       }

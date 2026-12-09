@@ -34,7 +34,7 @@ export const SYNC_JOB = 'calendar-sync';
 export type Stage = { before: string[]; step: 'opened' | 'patient' | 'filled'; at: number };
 export const STAGES_KEY = 'chartfill.pendingStages';
 
-/** The last runs' step-by-step trace, in storage.local, for finding out why a live run failed. */
+/** The last runs' step-by-step trace, in storage.session (its notes name patients), for finding out why a live run failed. */
 export const RUN_LOG_KEY = 'chartfill.runLog';
 
 /**

@@ -320,7 +320,13 @@ describe('runner save, the calendar decides', () => {
     expect(reads).toBe(0);
     expect(markRequestScheduled).not.toHaveBeenCalled();
     expect(stored().notes.r1).toMatchObject({ kind: 'error', text: expect.stringContaining('Eyefinity warns') });
-    expect((local[RUN_LOG_KEY] as { outcome: string }[])[0]).toMatchObject({ id: 'r1', outcome: 'error' });
+    expect((session[RUN_LOG_KEY] as { outcome: string }[])[0]).toMatchObject({ id: 'r1', outcome: 'error' });
+  });
+
+  it('never writes the run log to storage.local', async () => {
+    saveReply = { ok: false, pressed: true, blocked: true, error: 'Eyefinity warns: Provider unavailable. Review it in Eyefinity and choose yourself.' };
+    await run();
+    expect(local[RUN_LOG_KEY]).toBeUndefined();
   });
 
   it('says so when Save worked but the visit never shows on the calendar', async () => {

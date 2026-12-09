@@ -4,6 +4,7 @@ import { fetchEyefinityLogin } from '../src/api/eyefinityLogin';
 import { loadSettings } from '../src/settings/settingsStore';
 import { createRunner, findEyefinityTab, isEyefinityTab } from '../src/ehrRunner/runner';
 import { runCalendarSync } from '../src/ehrRunner/calendarSync';
+import { RUN_LOG_KEY } from '../src/ehrRunner/runState';
 import { EMPTY_CONNECTION, isStuck, keepConnected, STUCK_TEXT, type ConnectionState } from '../src/login/keepConnected';
 import { CALENDAR_AFTER_SIGN_IN_MS, calendarAfterSignIn } from '../src/login/calendarAfterSignIn';
 import { isAllowedWebappOrigin } from '../src/webappOrigin';
@@ -176,6 +177,9 @@ export default defineBackground(() => {
   (browser as unknown as { commands?: { onCommand: { addListener(f: (c: string) => void): void } } }).commands?.onCommand.addListener((command) => {
     if (command === 'next-step') browser.runtime.sendMessage({ type: 'SHORTCUT_NEXT' }).catch(() => undefined); // no panel open: nothing to do
   });
+
+  // The run log used to be kept on disk, with patient names in it: remove what an older version left behind.
+  void browser.storage.local.remove(RUN_LOG_KEY);
 
   // Keeps the server's copy of the Eyefinity calendar current: every 5 minutes, as a job in the runner's queue.
   // Creating an alarm with the same name replaces it, so this is safe on every start.

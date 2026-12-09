@@ -30,6 +30,8 @@ export default defineContentScript({
   main() {
     if (!isAllowedWebappOrigin(window.location.origin, import.meta.env.DEV)) return;
     browser.runtime.sendMessage({ type: 'WEBAPP_TAB' }).catch(() => undefined); // lets the panel's Connect find this tab
+    // After ChartFill is reloaded or updated, this copy stays in the open page but can no longer reach the extension.
+    const noAnswer = () => (browser.runtime?.id ? 'The extension did not answer.' : 'ChartFill was updated. Refresh this page (F5).');
     const post = (message: Record<string, unknown>) => window.postMessage({ source: FROM_EXTENSION, ...message }, window.location.origin);
 
     window.addEventListener('message', (event) => {
@@ -46,7 +48,7 @@ export default defineContentScript({
         browser.runtime
           .sendMessage({ type: 'EHR_STATUS' })
           .then((response: EhrStatusResponse) => post({ type: 'STATUS_RESULT', id: data.id, response }))
-          .catch(() => post({ type: 'STATUS_RESULT', id: data.id, response: { ok: false, error: 'The extension did not answer.' } }));
+          .catch(() => post({ type: 'STATUS_RESULT', id: data.id, response: { ok: false, error: noAnswer() } }));
         return;
       }
       if (data.type === 'LINK_STATUS') {
@@ -55,7 +57,7 @@ export default defineContentScript({
         browser.runtime
           .sendMessage(request)
           .then((response: LinkStatusResponse) => post({ type: 'LINK_STATUS_RESULT', id: data.id, response }))
-          .catch(() => post({ type: 'LINK_STATUS_RESULT', id: data.id, response: { ok: false, error: 'The extension did not answer.' } }));
+          .catch(() => post({ type: 'LINK_STATUS_RESULT', id: data.id, response: { ok: false, error: noAnswer() } }));
         return;
       }
       if (data.type === 'LINK') {
@@ -67,7 +69,7 @@ export default defineContentScript({
         browser.runtime
           .sendMessage(request)
           .then((response: LinkSessionResponse) => post({ type: 'LINK_RESULT', id: data.id, response }))
-          .catch(() => post({ type: 'LINK_RESULT', id: data.id, response: { ok: false, error: 'The extension did not answer.' } }));
+          .catch(() => post({ type: 'LINK_RESULT', id: data.id, response: { ok: false, error: noAnswer() } }));
         return;
       }
       if (data.type === 'UNLINK') {
@@ -76,7 +78,7 @@ export default defineContentScript({
         browser.runtime
           .sendMessage(request)
           .then((response: UnlinkSessionResponse) => post({ type: 'UNLINK_RESULT', id: data.id, response }))
-          .catch(() => post({ type: 'UNLINK_RESULT', id: data.id, response: { ok: false, error: 'The extension did not answer.' } }));
+          .catch(() => post({ type: 'UNLINK_RESULT', id: data.id, response: { ok: false, error: noAnswer() } }));
         return;
       }
       if (data.type === 'OPEN_EYEFINITY') {
@@ -85,7 +87,7 @@ export default defineContentScript({
         browser.runtime
           .sendMessage(request)
           .then((response: OpenEyefinityResponse) => post({ type: 'OPEN_EYEFINITY_RESULT', id: data.id, response }))
-          .catch(() => post({ type: 'OPEN_EYEFINITY_RESULT', id: data.id, response: { ok: false, error: 'The extension did not answer.' } }));
+          .catch(() => post({ type: 'OPEN_EYEFINITY_RESULT', id: data.id, response: { ok: false, error: noAnswer() } }));
         return;
       }
       if (data.type === 'READ_DAY') {
@@ -98,7 +100,7 @@ export default defineContentScript({
         browser.runtime
           .sendMessage(request)
           .then((response: ReadEhrDayResponse) => post({ type: 'READ_DAY_RESULT', id: data.id, response }))
-          .catch(() => post({ type: 'READ_DAY_RESULT', id: data.id, response: { ok: false, error: 'The extension did not answer.' } }));
+          .catch(() => post({ type: 'READ_DAY_RESULT', id: data.id, response: { ok: false, error: noAnswer() } }));
         return;
       }
       if (data.type === 'BOOK') {
@@ -110,7 +112,7 @@ export default defineContentScript({
         browser.runtime
           .sendMessage(request)
           .then((response: BookInEhrResponse) => post({ type: 'BOOK_RESULT', id: data.id, response }))
-          .catch(() => post({ type: 'BOOK_RESULT', id: data.id, response: { ok: false, error: 'The extension did not answer.' } }));
+          .catch(() => post({ type: 'BOOK_RESULT', id: data.id, response: { ok: false, error: noAnswer() } }));
         return;
       }
       if (data.type === 'BOOK_STATUS') {
@@ -122,7 +124,7 @@ export default defineContentScript({
         browser.runtime
           .sendMessage(request)
           .then((response: EhrTaskStatusResponse) => post({ type: 'BOOK_STATUS_RESULT', id: data.id, response }))
-          .catch(() => post({ type: 'BOOK_STATUS_RESULT', id: data.id, response: { ok: false, error: 'The extension did not answer.' } }));
+          .catch(() => post({ type: 'BOOK_STATUS_RESULT', id: data.id, response: { ok: false, error: noAnswer() } }));
         return;
       }
       if (data.type === 'SEARCH_PATIENTS') {
@@ -134,7 +136,7 @@ export default defineContentScript({
         browser.runtime
           .sendMessage(request)
           .then((response: SearchEhrPatientsResponse) => post({ type: 'SEARCH_RESULT', id: data.id, response }))
-          .catch(() => post({ type: 'SEARCH_RESULT', id: data.id, response: { ok: false, error: 'The extension did not answer.' } }));
+          .catch(() => post({ type: 'SEARCH_RESULT', id: data.id, response: { ok: false, error: noAnswer() } }));
       }
     });
   },

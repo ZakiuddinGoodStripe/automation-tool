@@ -2,7 +2,7 @@ import { sendAppointments, signOut, testAppointmentsConnection, TOKEN_KEY, type 
 import { listPendingRequests, markEhrConfirmation, markRequestCancelled, markRequestScheduled } from '../src/api/pendingRequests';
 import { fetchEyefinityLogin } from '../src/api/eyefinityLogin';
 import { loadSettings } from '../src/settings/settingsStore';
-import { createRunner, findEyefinityTab } from '../src/ehrRunner/runner';
+import { createRunner, findEyefinityTab, isEyefinityTab } from '../src/ehrRunner/runner';
 import { runCalendarSync } from '../src/ehrRunner/calendarSync';
 import { STAGES_KEY } from '../src/ehrRunner/runState';
 import { EMPTY_CONNECTION, keepConnected, type ConnectionState } from '../src/login/keepConnected';
@@ -74,8 +74,8 @@ function heal() {
     readState: async () => ({ ...EMPTY_CONNECTION, ...((await browser.storage.session.get(CONNECTION_KEY))[CONNECTION_KEY] as ConnectionState | undefined) }),
     writeState: (state) => browser.storage.session.set({ [CONNECTION_KEY]: state }),
     findTab: async () => {
-      const tab = (await browser.tabs.query({ url: 'https://pm.eyefinity.com/*' }))[0];
-      return tab?.id ? { id: tab.id, url: tab.url } : null;
+      const tab = (await browser.tabs.query({})).find(isEyefinityTab);
+      return tab?.id ? { id: tab.id, url: tab.url || tab.pendingUrl } : null;
     },
     openWindow: async () => void (await openEyefinityWindow(false)),
     armLogin,
@@ -257,6 +257,10 @@ export default defineBackground(() => {
       // sign-in first when needed). Already open: bring that window forward instead of opening a second.
       (async (): Promise<OpenEyefinityResponse> => {
         try {
+          // Not linked: Eyefinity would open on its sign-in page with no login to type in.
+          if (!(await sendDeps.getToken())) return { ok: false, error: 'ChartFill is not connected. Refresh the web app page (F5), or sign out and in again.' };
+          // The link may be opening Eyefinity's window right now: wait for it, so this finds that window instead of opening a second.
+          if (healing) await healing;
           await armLogin();
           // From now on this browser session keeps Eyefinity open and signed in by itself, with fresh sign-in tries.
           await browser.storage.session.set({ [CONNECTION_KEY]: { connected: true, signInTries: 0 } satisfies ConnectionState });

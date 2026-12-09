@@ -71,8 +71,11 @@ class Stop extends Error {
 const stop = (kind: Note['kind'], text: string) => new Stop({ kind, text });
 
 /** The open Eyefinity tab, brought to the front: a tab in the background has its timers slowed down. */
+/** An Eyefinity tab, counting one still loading its first page (its `url` is empty until then, only `pendingUrl` is set). */
+export const isEyefinityTab = (t: { url?: string; pendingUrl?: string }) => (t.url || t.pendingUrl || '').startsWith('https://pm.eyefinity.com/');
+
 export async function findEyefinityTab(): Promise<{ id: number; windowId?: number; active: boolean } | null> {
-  const tabs = await browser.tabs.query({ url: 'https://pm.eyefinity.com/*' });
+  const tabs = (await browser.tabs.query({})).filter(isEyefinityTab);
   const tab = tabs.find((t) => t.active) ?? tabs[0];
   return tab?.id ? { id: tab.id, windowId: tab.windowId, active: Boolean(tab.active) } : null;
 }

@@ -4,13 +4,12 @@ import { fetchEyefinityLogin } from '../src/api/eyefinityLogin';
 import { loadSettings } from '../src/settings/settingsStore';
 import { createRunner, findEyefinityTab, isEyefinityTab } from '../src/ehrRunner/runner';
 import { runCalendarSync } from '../src/ehrRunner/calendarSync';
-import { STAGES_KEY } from '../src/ehrRunner/runState';
 import { EMPTY_CONNECTION, keepConnected, type ConnectionState } from '../src/login/keepConnected';
 import { CALENDAR_AFTER_SIGN_IN_MS, calendarAfterSignIn } from '../src/login/calendarAfterSignIn';
 import { isAllowedWebappOrigin } from '../src/webappOrigin';
 import { acceptWebappTab, addWebappTab, connectViaWebapp, WEBAPP_TABS_KEY, type ConnectWebappDeps } from '../src/login/connectWebapp';
 import { linkSession, linkStatus, unlinkSession, type LinkDeps } from '../src/login/linkSession';
-import type { FetchAppointmentsResponse } from '../src/messages';
+import type { FetchAppointmentsResponse, ReadApptSlotResponse } from '../src/messages';
 import {
   isMarkRequestCancelledRequest,
   isReadEhrDayRequest,
@@ -110,7 +109,8 @@ const runner = createRunner(sendDeps, (watching) =>
       loadSettings,
       isSignedIn: async () => Boolean(await sendDeps.getToken()),
       findEyefinityTab,
-      readStages: async () => ((await browser.storage.local.get(STAGES_KEY))[STAGES_KEY] ?? {}) as Record<string, { at: number }>,
+      dialogOpen: async (tabId) =>
+        Boolean(((await browser.tabs.sendMessage(tabId, { type: 'READ_APPT_SLOT' }).catch(() => undefined)) as ReadApptSlotResponse | undefined)?.open),
       readAppointments: async (tabId, from, to) =>
         (await browser.tabs.sendMessage(tabId, { type: 'FETCH_APPOINTMENTS', from, to })) as FetchAppointmentsResponse | undefined,
       send: (payload) => sendAppointments(payload, sendDeps),

@@ -3,7 +3,6 @@ import { buildExport, clinicDayKey, type AppointmentExport } from '../appointmen
 import type { Settings } from '../settings/settings';
 
 const DAYS_AHEAD = 6; // today and the next six days
-const RECENT_MS = 30 * 60_000;
 
 /** What a sync turn did. `skipped` is not a failure: nothing was read or sent, and the next turn tries again. */
 export type SyncOutcome = { kind: 'sent' } | { kind: 'skipped'; reason: string } | { kind: 'failed'; text: string };
@@ -13,8 +12,8 @@ export interface CalendarSyncDeps {
   loadSettings(): Promise<Settings>;
   isSignedIn(): Promise<boolean>;
   findEyefinityTab(): Promise<{ id: number } | null>;
-  /** The saved booking stages (`STAGES_KEY`): a booking is mid-way when one was touched in the last half hour. */
-  readStages(): Promise<Record<string, { at: number }>>;
+  /** Is a booking dialog (Add Appointment, or Add New Patient inside it) open in that Eyefinity tab right now? */
+  dialogOpen(tabId: number): Promise<boolean>;
   readAppointments(tabId: number, from: string, to: string): Promise<FetchAppointmentsResponse | undefined>;
   send(payload: AppointmentExport): Promise<unknown>;
   now(): Date;
@@ -29,19 +28,18 @@ const pageGone = (err: unknown) => /Receiving end does not exist|message channel
 /**
  * Reads today and the next six days from the open Eyefinity calendar and sends them to the server (which updates a visit
  * it already has). Runs as a job in the runner's queue, so it never overlaps a booking task. It skips without reading
- * while a booking is mid-way, and never sends a partial read: the server would take the missing days for cancellations.
+ * while a booking dialog is open in Eyefinity (a half-done booking left behind does not hold it), and never sends a partial read: the server would take the missing days for cancellations.
  * `watching`: the runner is waiting on an open new-patient form.
  */
 export async function runCalendarSync(deps: CalendarSyncDeps, watching: boolean): Promise<SyncOutcome> {
   const skip = (reason: string): SyncOutcome => ({ kind: 'skipped', reason });
   if (watching) return skip('A new patient form is open.');
   const now = deps.now();
-  const stages = await deps.readStages();
-  if (Object.values(stages).some((s) => now.getTime() - s.at < RECENT_MS)) return skip('A booking is in progress.');
   if (!(await deps.loadSettings()).appointmentsUrl) return skip('No server set.');
   if (!(await deps.isSignedIn())) return skip('Not signed in.');
   const tab = await deps.findEyefinityTab();
   if (!tab) return skip('Eyefinity is not open.');
+  if (await deps.dialogOpen(tab.id)) return skip('A booking dialog is open in Eyefinity.');
   const from = clinicDayKey(now);
   const to = new Date(Date.parse(`${from}T00:00:00Z`) + DAYS_AHEAD * 86_400_000).toISOString().slice(0, 10);
   // The Eyefinity page may be reloading (signed in again, F5, another page): wait for it, and ask once more.

@@ -13,7 +13,7 @@ function make(over: Partial<CalendarSyncDeps> = {}) {
     loadSettings: async () => ({ ...DEFAULT_SETTINGS, appointmentsUrl: 'https://svc.example' }),
     isSignedIn: async () => true,
     findEyefinityTab: async () => ({ id: 7 }),
-    readStages: async () => ({}),
+    dialogOpen: async () => false,
     readAppointments,
     send,
     now: () => NOW,
@@ -38,15 +38,17 @@ describe('runCalendarSync', () => {
     expect(send).not.toHaveBeenCalled();
   });
 
-  it('skips without reading while a stage was touched in the last 30 minutes', async () => {
-    const { deps, send, readAppointments } = make({ readStages: async () => ({ a: { at: NOW.getTime() - 10 * 60_000 } }) });
-    expect((await runCalendarSync(deps, false)).kind).toBe('skipped');
+  it('skips without reading while a booking dialog is open in Eyefinity', async () => {
+    const dialogOpen = vi.fn(async () => true);
+    const { deps, send, readAppointments } = make({ dialogOpen });
+    expect(await runCalendarSync(deps, false)).toEqual({ kind: 'skipped', reason: 'A booking dialog is open in Eyefinity.' });
+    expect(dialogOpen).toHaveBeenCalledWith(7);
     expect(readAppointments).not.toHaveBeenCalled();
     expect(send).not.toHaveBeenCalled();
   });
 
-  it('syncs when the only stage is older than 30 minutes', async () => {
-    const { deps } = make({ readStages: async () => ({ a: { at: NOW.getTime() - 31 * 60_000 } }) });
+  it('syncs when no dialog is open, whatever half-done bookings were left behind', async () => {
+    const { deps } = make();
     expect((await runCalendarSync(deps, false)).kind).toBe('sent');
   });
 

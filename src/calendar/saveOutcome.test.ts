@@ -50,22 +50,21 @@ describe('watchSave', () => {
     expect(r).toMatchObject({ ok: false, pressed: true, blocked: true, error: expect.stringContaining('Eyefinity warns') });
   });
 
-  it('accepts an insurance-only warning with Schedule, at most three times', async () => {
+  it('accepts an insurance-only warning with Schedule, once', async () => {
     const p = page();
     const schedule = { click: () => { p.state.clicks++; p.state.warning = null; p.state.open = false; } } as unknown as HTMLElement;
     p.state.warning = { items: 'No Insurance has been entered', schedule };
     expect(await watchSave(p.deps)).toEqual({ ok: true });
-    expect(p.state.clicks).toBeGreaterThanOrEqual(1);
-    expect(p.state.clicks).toBeLessThanOrEqual(3);
+    expect(p.state.clicks).toBe(1);
   });
 
-  it('never clicks Schedule more than three times', async () => {
+  it('presses Schedule appointment once even while the dialog stays', async () => {
     const p = page();
     const schedule = { click: () => { p.state.clicks++; } } as unknown as HTMLElement;
     p.state.warning = { items: 'No Insurance has been entered', schedule };
     p.state.validationText = true;
     const r = await watchSave(p.deps);
-    expect(p.state.clicks).toBe(3);
+    expect(p.state.clicks).toBe(1);
     expect(r).toMatchObject({ ok: false, blocked: true, error: expect.stringContaining('Appointment Validation') });
   });
 });

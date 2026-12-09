@@ -20,12 +20,11 @@ export interface SaveWatchDeps {
  * "Appointment Validation" dialog (a visit with no insurance yet). That one warning, and only that, is accepted with
  * "Schedule appointment". Any other warning is left for a person. The appointment form is hidden while the dialog shows,
  * so the dialog is checked before the form counts as closed. Eyefinity ignores a click made while the dialog is still
- * opening (it animates in), so the click waits until the dialog has been showing for a moment, and is repeated (at most
- * three times) while it stays open.
+ * opening (it animates in), so the click waits until the dialog has been showing for a moment. It is pressed once only: a second click while
+ * the first submit is in flight could save twice.
  */
 export async function watchSave(deps: SaveWatchDeps, timeoutMs = 20_000): Promise<PressSaveResponse> {
   let clicks = 0;
-  let lastClick = 0;
   let seenSince = 0;
   let scheduledSince = 0;
   let closedSince = 0;
@@ -39,9 +38,8 @@ export async function watchSave(deps: SaveWatchDeps, timeoutMs = 20_000): Promis
       if (!deps.isInsuranceOnly(warning.items) || !warning.schedule) {
         return { ok: false, pressed: true, blocked: true, error: `Eyefinity warns: ${warning.items}. Review it in Eyefinity and choose yourself.` };
       }
-      if (deps.now() - seenSince >= 700 && clicks < 3 && deps.now() - lastClick >= 2000) {
+      if (deps.now() - seenSince >= 700 && clicks < 1) {
         clicks++;
-        lastClick = deps.now();
         warning.schedule.click();
       }
     } else if (!deps.stillOpen()) {

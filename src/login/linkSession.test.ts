@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { linkSession, linkStatus, unlinkSession, type LinkDeps } from './linkSession';
 import { isLinkSessionRequest } from '../messages';
+import { EMPTY_CONNECTION, type ConnectionState } from './keepConnected';
 
 function make(token: string | null = null, signOut: () => Promise<void> = async () => undefined) {
   const store = { token, connection: null as unknown };
@@ -8,6 +9,7 @@ function make(token: string | null = null, signOut: () => Promise<void> = async 
   const deps: LinkDeps = {
     setToken: async (t) => void (store.token = t),
     getToken: async () => store.token,
+    readConnection: async () => (store.connection as ConnectionState | null) ?? EMPTY_CONNECTION,
     writeConnection: async (s) => void (store.connection = s),
     armLogin: vi.fn(async () => void calls.push('arm')),
     heal: vi.fn(() => void calls.push('heal')),
@@ -27,6 +29,13 @@ describe('linkSession', () => {
     expect(store.token).toBe('tok');
     expect(store.connection).toEqual({ connected: true, signInTries: 0 });
     expect(calls).toEqual(['arm', 'heal', 'sync']);
+  });
+
+  it('linking again keeps the sign-in tries', async () => {
+    const { deps, store } = make();
+    store.connection = { connected: true, signInTries: 2 };
+    await linkSession('tok', true, deps);
+    expect(store.connection).toEqual({ connected: true, signInTries: 2 });
   });
 
   it('refuses from a disallowed origin or a sender without a tab, storing nothing', async () => {

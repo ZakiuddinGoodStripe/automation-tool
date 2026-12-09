@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { keepConnected, MAX_SIGN_IN_TRIES, type ConnectionState, type KeepConnectedDeps } from './keepConnected';
+import { isStuck, keepConnected, MAX_SIGN_IN_TRIES, type ConnectionState, type KeepConnectedDeps } from './keepConnected';
 
 const CALENDAR = 'https://pm.eyefinity.com/Appointments/Calendar';
 const LOGIN = 'https://pm.eyefinity.com/Login?ReturnUrl=%2FAppointments%2FCalendar';
@@ -58,5 +58,16 @@ describe('keepConnected', () => {
     const { deps } = make({ connected: true, signInTries: 0 }, { id: 4, url: CALENDAR });
     expect(await keepConnected(deps)).toBe('ok');
     expect(deps.writeState).not.toHaveBeenCalled();
+  });
+});
+
+describe('isStuck', () => {
+  it('is true only on the sign-in page with the tries at the cap', () => {
+    const capped = { connected: true, signInTries: MAX_SIGN_IN_TRIES };
+    expect(isStuck(capped, LOGIN)).toBe(true);
+    expect(isStuck(capped, CALENDAR)).toBe(false);
+    expect(isStuck(capped, undefined)).toBe(false);
+    expect(isStuck({ connected: true, signInTries: MAX_SIGN_IN_TRIES - 1 }, LOGIN)).toBe(false);
+    expect(isStuck({ connected: false, signInTries: MAX_SIGN_IN_TRIES }, LOGIN)).toBe(false);
   });
 });

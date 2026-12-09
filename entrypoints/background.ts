@@ -4,7 +4,7 @@ import { fetchEyefinityLogin } from '../src/api/eyefinityLogin';
 import { loadSettings } from '../src/settings/settingsStore';
 import { createRunner, findEyefinityTab, isEyefinityTab } from '../src/ehrRunner/runner';
 import { runCalendarSync } from '../src/ehrRunner/calendarSync';
-import { EMPTY_CONNECTION, keepConnected, type ConnectionState } from '../src/login/keepConnected';
+import { EMPTY_CONNECTION, isStuck, keepConnected, STUCK_TEXT, type ConnectionState } from '../src/login/keepConnected';
 import { CALENDAR_AFTER_SIGN_IN_MS, calendarAfterSignIn } from '../src/login/calendarAfterSignIn';
 import { isAllowedWebappOrigin } from '../src/webappOrigin';
 import { acceptWebappTab, addWebappTab, connectViaWebapp, WEBAPP_TABS_KEY, type ConnectWebappDeps } from '../src/login/connectWebapp';
@@ -69,10 +69,14 @@ const openEyefinityWindow = (focused: boolean) =>
 // Self-healing connection (keepConnected.ts): set by Sync Eyefinity, gone when the browser closes.
 const CONNECTION_KEY = 'chartfill.eyefinityConnection';
 const HEAL_ALARM = 'eyefinity-heal';
+const readConnection = async (): Promise<ConnectionState> => ({
+  ...EMPTY_CONNECTION,
+  ...((await browser.storage.session.get(CONNECTION_KEY))[CONNECTION_KEY] as ConnectionState | undefined),
+});
 let healing: Promise<unknown> | null = null;
 function heal() {
   healing ??= keepConnected({
-    readState: async () => ({ ...EMPTY_CONNECTION, ...((await browser.storage.session.get(CONNECTION_KEY))[CONNECTION_KEY] as ConnectionState | undefined) }),
+    readState: readConnection,
     writeState: (state) => browser.storage.session.set({ [CONNECTION_KEY]: state }),
     findTab: async () => {
       const tab = (await browser.tabs.query({})).find(isEyefinityTab);
@@ -142,6 +146,7 @@ const connectDeps: ConnectWebappDeps = {
 const linkDeps: LinkDeps = {
   setToken: sendDeps.setToken,
   getToken: sendDeps.getToken,
+  readConnection,
   writeConnection: (state) => browser.storage.session.set({ [CONNECTION_KEY]: state }),
   armLogin,
   heal: () => void heal(),
@@ -432,6 +437,7 @@ export default defineBackground(() => {
           const tabs = await browser.tabs.query({ url: 'https://pm.eyefinity.com/*' });
           const tab = tabs.find((t) => t.active) ?? tabs[0];
           if (!tab?.id) return { ok: false, error: 'Open Eyefinity in this browser and sign in, then search again.' };
+          if (isEhrStatusRequest(message) && isStuck(await readConnection(), tab.url)) return { ok: false, error: STUCK_TEXT };
           const answer = (await browser.tabs.sendMessage(tab.id, message)) as SearchEhrPatientsResponse | EhrStatusResponse | undefined;
           // No answer at all: the open Eyefinity tab still runs an older copy of the extension (it was reloaded after the tab opened).
           return answer ?? { ok: false, error: 'Reload the Eyefinity page (F5) so the extension can update it.' };

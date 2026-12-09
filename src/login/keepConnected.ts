@@ -29,6 +29,12 @@ export const isSignInPage = (url: string | undefined) => {
   return at.origin === 'https://pm.eyefinity.com' && at.pathname.toLowerCase().startsWith('/login');
 };
 
+export const STUCK_TEXT =
+  "Eyefinity refused ChartFill's sign-in twice. Check the Eyefinity user and password in ChartFill's settings, then press Sync Eyefinity.";
+
+/** Connected, on Eyefinity's sign-in page, and out of tries: only a person can go on. */
+export const isStuck = (s: ConnectionState, url?: string) => s.connected && s.signInTries >= MAX_SIGN_IN_TRIES && isSignInPage(url);
+
 export async function keepConnected(deps: KeepConnectedDeps): Promise<KeepConnectedOutcome> {
   const state = await deps.readState();
   if (!state.connected) return 'idle';

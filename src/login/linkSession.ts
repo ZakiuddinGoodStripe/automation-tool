@@ -6,6 +6,7 @@ import type { ConnectionState } from './keepConnected';
 export interface LinkDeps {
   setToken(token: string | null): Promise<void>;
   getToken(): Promise<string | null>;
+  readConnection(): Promise<ConnectionState>;
   writeConnection(state: ConnectionState): Promise<void>;
   armLogin(): Promise<void>;
   /** Fire and forget: open/sign in Eyefinity. */
@@ -22,7 +23,8 @@ const REFUSED = { ok: false, error: 'Not allowed from this page.' } as const;
 export async function linkSession(token: string, fromWebapp: boolean, deps: LinkDeps): Promise<LinkSessionResponse> {
   if (!fromWebapp) return REFUSED;
   await deps.setToken(token);
-  await deps.writeConnection({ connected: true, signInTries: 0 });
+  // Keep the count: a relink must not give a wrong Eyefinity password two more sign-in tries each time.
+  await deps.writeConnection({ connected: true, signInTries: (await deps.readConnection()).signInTries });
   await deps.armLogin();
   deps.heal();
   deps.enqueueSync();

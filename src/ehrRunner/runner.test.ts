@@ -327,4 +327,102 @@ describe('runner save, the calendar decides', () => {
     expect(markRequestScheduled).not.toHaveBeenCalled();
     expect(stored().notes.r1).toMatchObject({ kind: 'info', text: expect.stringContaining('Saved, but not on') });
   });
+
+  it('never presses Save again when the stage is filled and the dialog is still open', async () => {
+    local[STAGES_KEY] = { r1: { before: [], step: 'filled', at: Date.now() } };
+    readDay = () => ({ ok: true, appointments: [], areas: null });
+    await run();
+    expect(sent).not.toContain('PRESS_SAVE');
+    expect(sent).not.toContain('APPLY_FILL');
+    expect(markRequestScheduled).not.toHaveBeenCalled();
+    expect(stored().notes.r1).toMatchObject({ kind: 'refill' });
+  });
+
+  it('marks a filled visit scheduled from the calendar, without Save, when the dialog is still open', async () => {
+    local[STAGES_KEY] = { r1: { before: [], step: 'filled', at: Date.now() } };
+    await run();
+    expect(sent).not.toContain('PRESS_SAVE');
+    expect(sent).toContain('CLOSE_APPT_DIALOG');
+    expect(markRequestScheduled).toHaveBeenCalledTimes(1);
+    expect(stored().notes.r1).toBeUndefined();
+  });
+});
+
+describe('runner new patient, the stage remembers', () => {
+  let session: Record<string, unknown>;
+  let local: Record<string, unknown>;
+  let sent: string[];
+  let formOpen: boolean;
+
+  const request = {
+    id: 'r1',
+    status: 'approved',
+    patient: { firstName: 'Ann', lastName: 'Lee', dateOfBirth: '1980-01-02', details: { birthSex: 'female' } },
+    appointment: { type: 'Exam', provider: 'Dr P', date: '2026-12-10', startTime: '09:00', endTime: '09:30' },
+  };
+  const stored = () => session[RUN_STATE_KEY] as RunState;
+  const stages = () => local[STAGES_KEY] as Record<string, { step: string }>;
+
+  async function run() {
+    const runner = createRunner({} as SendDeps, async () => ({ kind: 'sent' }));
+    await runner.enqueue('r1');
+    await vi.advanceTimersByTimeAsync(60_000);
+  }
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    session = {};
+    local = { [STAGES_KEY]: { r1: { before: [], step: 'patient', at: Date.now() } } };
+    sent = [];
+    formOpen = true;
+    vi.mocked(markRequestScheduled).mockReset();
+    listPending.mockReset();
+    listPending.mockResolvedValue([request]);
+    vi.stubGlobal('browser', {
+      storage: {
+        session: {
+          get: async (k: string) => ({ [k]: session[k] }),
+          set: async (items: Record<string, unknown>) => void Object.assign(session, items),
+        },
+        local: {
+          get: async (k: string) => ({ [k]: local[k] }),
+          set: async (items: Record<string, unknown>) => void Object.assign(local, items),
+        },
+      },
+      tabs: {
+        query: async () => [{ id: 1, url: 'https://pm.eyefinity.com/x', active: true }],
+        sendMessage: async (_id: number, m: { type: string }) => {
+          sent.push(m.type);
+          switch (m.type) {
+            case 'CAPTURE_SCHEMA': return formOpen ? { ok: true, request: { formType: 'newAppointmentForm', captureId: 'c' } } : { ok: false, error: 'No form.' };
+            case 'READ_APPT_SLOT': return { ok: true, open: true, resource: 'Dr P', date: '12/10/2026', time: '9:00 AM' };
+            case 'READ_DAY': return { ok: true, appointments: [], areas: null };
+            case 'OPEN_SLOT': formOpen = true; return { ok: true };
+            case 'CLICK_NEW_PATIENT': return { ok: false, error: 'Clicked + Patient.' };
+            case 'APPLY_FILL': return { ok: true, report: { results: [{ status: 'notReady' }], noData: [], notBound: [], labels: {} } };
+            case 'CLICK_SEARCH': return { ok: true, found: 0, rows: [] };
+          }
+          return undefined;
+        },
+      },
+    });
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  it('does not click + Patient again when the stored stage is patient', async () => {
+    await run();
+    expect(sent).not.toContain('CLICK_NEW_PATIENT');
+    expect(stored().notes.r1).toMatchObject({ kind: 'error', text: expect.stringContaining('was not saved') });
+  });
+
+  it('keeps the patient stage when the slot is opened again', async () => {
+    formOpen = false;
+    await run();
+    expect(sent).toContain('OPEN_SLOT');
+    expect(sent).not.toContain('CLICK_NEW_PATIENT');
+    expect(stages().r1?.step).toBe('patient');
+  });
 });

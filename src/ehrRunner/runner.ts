@@ -271,7 +271,7 @@ export function createRunner(deps: SendDeps, runSync: (watching: boolean) => Pro
    * `afterPatient`: the new-patient form just closed (saved, the operator says by closing it).
    */
   async function fill(r: PendingRequest, opts: { chained?: boolean; picked?: boolean; afterPatient?: boolean } = {}): Promise<void> {
-    const { chained = false, picked = false, afterPatient = false } = opts;
+    const { chained = false, picked = false } = opts;
     const name = `${r.patient.firstName} ${r.patient.lastName}`;
     await step(r.id, 'Reading the page…');
     const tabId = await eyefinityTabId();
@@ -281,10 +281,27 @@ export function createRunner(deps: SendDeps, runSync: (watching: boolean) => Pro
       captured.ok && captured.request.formType === 'newAppointmentForm'
         ? ((await browser.tabs.sendMessage(tabId, { type: 'READ_APPT_SLOT' })) as ReadApptSlotResponse)
         : null;
+    const stage = await stageOf(r.id);
+    // A patient saved by an earlier run (stage patient or later) must never get a second + Patient form.
+    const afterPatient = opts.afterPatient || stage?.step === 'patient' || stage?.step === 'filled';
+    // Filled before and the dialog is still open: Save may already have gone through. Never press it again from here.
+    if (!chained && stage?.step === 'filled' && apptOpen?.open) {
+      const saved = findSavedAppointment(await readDayAfterSave(r, tabId), r, stage.before);
+      if (saved.ok) {
+        await closeLeftoverDialog(tabId);
+        return await markScheduled(r, saved.appointmentId);
+      }
+      if (saved.reason === 'ambiguous') {
+        throw stop('error', `Two new visits for ${name} on ${dayLabel(r.appointment.date)}. Delete the duplicate in Eyefinity, then try again.`);
+      }
+      throw stop(
+        'refill',
+        `Not on ${r.appointment.provider}'s calendar yet, and the appointment form is still open. Click Save in Eyefinity yourself, then press Confirm it's saved. Not saved and you want ChartFill to fill it again? Fill again.`,
+      );
+    }
     // No patient or appointment form open: the visit is either saved already, or the slot has not been opened yet.
     if (!captured.ok || (captured.request.formType !== 'newPatientForm' && captured.request.formType !== 'newAppointmentForm') || (apptOpen && !apptOpen.open)) {
       if (chained) throw stop('error', 'A dialog opened that ChartFill cannot fill. Close it, then press Continue.');
-      const stage = await stageOf(r.id);
       const day = await readDay(r, tabId);
       const saved = findSavedAppointment(day, r, stage?.before);
       if (saved.ok) return await markScheduled(r, saved.appointmentId);
@@ -299,7 +316,7 @@ export function createRunner(deps: SendDeps, runSync: (watching: boolean) => Pro
         );
       }
       // Not saved: note the patient's visits that day, then open the slot the way the operator would (nothing is saved).
-      await setStage(r.id, { before: stage?.before ?? patientVisitIds(day, r), step: 'opened', at: Date.now() });
+      await setStage(r.id, { before: stage?.before ?? patientVisitIds(day, r), step: stage?.step === 'patient' ? 'patient' : 'opened', at: Date.now() });
       await step(r.id, `Opening ${toEhrTime(r.appointment.startTime)} slot…`);
       const opened = (await browser.tabs.sendMessage(tabId, {
         type: 'OPEN_SLOT',

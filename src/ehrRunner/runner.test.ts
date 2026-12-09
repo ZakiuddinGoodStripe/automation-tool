@@ -11,6 +11,8 @@ vi.mock('../api/pendingRequests', () => ({
 vi.mock('../api/claimRequest', () => ({ claimRequest: vi.fn(), clientId: async () => 'c1' }));
 
 import { markRequestScheduled } from '../api/pendingRequests';
+import { claimRequest } from '../api/claimRequest';
+import { SendAppointmentsError } from '../api/sendAppointments';
 import { createRunner } from './runner';
 import { RUN_LOG_KEY, RUN_STATE_KEY, STAGES_KEY, SYNC_JOB, type RunState } from './runState';
 import type { SendDeps } from '../api/sendAppointments';
@@ -424,5 +426,83 @@ describe('runner new patient, the stage remembers', () => {
     expect(sent).toContain('OPEN_SLOT');
     expect(sent).not.toContain('CLICK_NEW_PATIENT');
     expect(stages().r1?.step).toBe('patient');
+  });
+});
+
+describe('runner new patient, the watch keeps the claim', () => {
+  let session: Record<string, unknown>;
+  const request = {
+    id: 'r1',
+    status: 'approved',
+    patient: {
+      firstName: 'Ann', lastName: 'Lee', dateOfBirth: '1980-01-02', phone: '5551234567', email: 'a@b.c',
+      details: { birthSex: 'female', middleInitial: '', suffix: '', preferredName: '', addressLine2: '', phoneType: 'Cell' },
+    },
+    appointment: { type: 'Exam', provider: 'Dr P', date: '2026-12-10', startTime: '09:00', endTime: '09:30' },
+  };
+  const stored = () => session[RUN_STATE_KEY] as RunState;
+
+  async function intoTheWatch() {
+    const runner = createRunner({} as SendDeps, async () => ({ kind: 'sent' }));
+    await runner.enqueue('r1');
+    await vi.advanceTimersByTimeAsync(5_000);
+    return runner;
+  }
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    session = {};
+    vi.mocked(claimRequest).mockReset();
+    vi.mocked(claimRequest).mockResolvedValue(undefined);
+    listPending.mockReset();
+    listPending.mockResolvedValue([request]);
+    vi.stubGlobal('browser', {
+      storage: {
+        session: {
+          get: async (k: string) => ({ [k]: session[k] }),
+          set: async (items: Record<string, unknown>) => void Object.assign(session, items),
+        },
+        local: { get: async () => ({}), set: async () => undefined },
+      },
+      tabs: {
+        query: async () => [{ id: 1, url: 'https://pm.eyefinity.com/x', active: true }],
+        sendMessage: async (_id: number, m: { type: string }) => {
+          switch (m.type) {
+            case 'CAPTURE_SCHEMA': return { ok: true, request: { formType: 'newPatientForm', captureId: 'c' } };
+            case 'APPLY_FILL': return { ok: true, report: { results: [], noData: [], notBound: [], labels: {} } };
+            case 'PRESS_SAVE': return { ok: false, error: 'Not saved.' };
+          }
+          return undefined;
+        },
+      },
+    });
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  it('renews the claim every minute while waiting on the new-patient form', async () => {
+    await intoTheWatch();
+    expect(claimRequest).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(61_000);
+    expect(claimRequest).toHaveBeenCalledTimes(2);
+    expect(vi.mocked(claimRequest).mock.calls[1]![1]).toBe('c1');
+  });
+
+  it('stops the watch when a renewal is refused', async () => {
+    await intoTheWatch();
+    vi.mocked(claimRequest).mockRejectedValue(new SendAppointmentsError('Another computer is booking this one.'));
+    await vi.advanceTimersByTimeAsync(61_000);
+    expect(stored().watching).toBeNull();
+    expect(stored().notes.r1).toMatchObject({ kind: 'error', text: 'Another computer is booking this one.' });
+    expect(listPending).toHaveBeenCalledTimes(1); // not queued again
+  });
+
+  it('ignores a network failure on renewal and tries again', async () => {
+    await intoTheWatch();
+    vi.mocked(claimRequest).mockRejectedValueOnce(new TypeError('offline'));
+    await vi.advanceTimersByTimeAsync(61_000);
+    expect(stored().watching).not.toBeNull();
   });
 });

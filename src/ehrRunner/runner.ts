@@ -13,7 +13,7 @@ import type {
   SetConfirmationResponse,
   VerifyEhrPatientResponse,
 } from '../messages';
-import type { SendDeps } from '../api/sendAppointments';
+import { SendAppointmentsError, type SendDeps } from '../api/sendAppointments';
 import { listPendingRequests, markEhrConfirmation, markRequestCancelled, markRequestScheduled } from '../api/pendingRequests';
 import { claimRequest, clientId } from '../api/claimRequest';
 import { exactRow } from '../patientSearch/pickRow';
@@ -243,10 +243,24 @@ export function createRunner(deps: SendDeps, runSync: (watching: boolean) => Pro
   }
   function watchPatientSave(id: string, tabId: number, until = Date.now() + 10 * 60_000) {
     stopWatching();
+    let renewedAt = Date.now();
     const timer = setInterval(async () => {
       if (Date.now() > until) {
         stopWatching();
         return void pump();
+      }
+      // The claim is a 10-minute lease and this watch can outlive it: renew it each minute, so no second computer can take over.
+      if (Date.now() - renewedAt >= 60_000) {
+        renewedAt = Date.now();
+        try {
+          await claimRequest(id, await clientId(), deps);
+        } catch (err) {
+          if (err instanceof SendAppointmentsError) {
+            stopWatching();
+            return void setNote(id, { kind: 'error', text: err.message });
+          }
+          // A network failure: the lease still has minutes left, and the next minute tries again.
+        }
       }
       try {
         const captured = (await browser.tabs.sendMessage(tabId, { type: 'CAPTURE_SCHEMA' })) as CaptureSchemaResponse;

@@ -1,0 +1,71 @@
+import { describe, expect, it } from 'vitest';
+import { watchSave, type SaveWatchDeps } from './saveOutcome';
+
+/** A fake page with a clock that only moves when something sleeps. */
+function page(opts: { jump?: number } = {}) {
+  let t = 0;
+  let sleeps = 0;
+  const state = { open: true, warning: null as { items: string; schedule: HTMLElement | null } | null, validationText: false, clicks: 0 };
+  const hooks: { onSleep?: (n: number) => void } = {};
+  const deps: SaveWatchDeps = {
+    now: () => t,
+    sleep: async (ms) => {
+      sleeps++;
+      t += sleeps === 1 && opts.jump ? opts.jump : ms;
+      hooks.onSleep?.(sleeps);
+    },
+    readWarning: () => state.warning,
+    isInsuranceOnly: (items) => /No Insurance/i.test(items) && !/;/.test(items),
+    stillOpen: () => state.open,
+    validationTextShown: () => state.validationText,
+    pageErrors: () => '',
+  };
+  return { deps, state, hooks };
+}
+
+describe('watchSave', () => {
+  it('is ok when the dialog closes', async () => {
+    const p = page();
+    p.hooks.onSleep = (n) => { if (n === 2) p.state.open = false; };
+    expect(await watchSave(p.deps)).toEqual({ ok: true });
+  });
+
+  it('is ok when a throttled tab wakes up after the deadline and the dialog has closed', async () => {
+    const p = page({ jump: 60_000 });
+    p.hooks.onSleep = () => { p.state.open = false; };
+    expect(await watchSave(p.deps)).toEqual({ ok: true });
+  });
+
+  it('reports a dialog that really stays open, not blocked', async () => {
+    const p = page();
+    const r = await watchSave(p.deps);
+    expect(r).toMatchObject({ ok: false, pressed: true, error: expect.stringContaining('still open') });
+    expect((r as { blocked?: boolean }).blocked).toBeUndefined();
+  });
+
+  it('blocks on a warning a person must answer', async () => {
+    const p = page();
+    p.state.warning = { items: 'Provider unavailable', schedule: null };
+    const r = await watchSave(p.deps);
+    expect(r).toMatchObject({ ok: false, pressed: true, blocked: true, error: expect.stringContaining('Eyefinity warns') });
+  });
+
+  it('accepts an insurance-only warning with Schedule, at most three times', async () => {
+    const p = page();
+    const schedule = { click: () => { p.state.clicks++; p.state.warning = null; p.state.open = false; } } as unknown as HTMLElement;
+    p.state.warning = { items: 'No Insurance has been entered', schedule };
+    expect(await watchSave(p.deps)).toEqual({ ok: true });
+    expect(p.state.clicks).toBeGreaterThanOrEqual(1);
+    expect(p.state.clicks).toBeLessThanOrEqual(3);
+  });
+
+  it('never clicks Schedule more than three times', async () => {
+    const p = page();
+    const schedule = { click: () => { p.state.clicks++; } } as unknown as HTMLElement;
+    p.state.warning = { items: 'No Insurance has been entered', schedule };
+    p.state.validationText = true;
+    const r = await watchSave(p.deps);
+    expect(p.state.clicks).toBe(3);
+    expect(r).toMatchObject({ ok: false, blocked: true, error: expect.stringContaining('Appointment Validation') });
+  });
+});

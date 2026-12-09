@@ -1,4 +1,5 @@
 import { setNativeValue } from './domEvents';
+import { sleep } from '../timing/sleep';
 
 export interface SearchOptions {
   /** How long to wait for the search to return the wanted code. Default 6 s. */
@@ -29,8 +30,6 @@ export function textHasCode(text: string, code: string): boolean {
   if (!want) return false;
   return text.split(NON_CODE).some((token) => normalizeCode(token) === want);
 }
-
-const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /**
  * Fills a bootstrap-select whose options come from a live search (the EHR's

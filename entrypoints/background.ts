@@ -28,6 +28,7 @@ import {
   type ConnectWebappResponse,
   isLinkStatusRequest,
   isUnlinkSessionRequest,
+  isWakeAfterRequest,
   type LinkSessionResponse,
   type LinkStatusResponse,
   type UnlinkSessionResponse,
@@ -213,6 +214,11 @@ export default defineBackground(() => {
   runner.resume(); // the background restarted: carry on with anything left waiting
 
   browser.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+    // A hidden Eyefinity tab has its own timers slowed down; this one is not, so the page's waits are timed here.
+    if (isWakeAfterRequest(message)) {
+      setTimeout(() => sendResponse(true), Math.min(Math.max(message.ms, 0), 5000));
+      return true;
+    }
     if (isMarkRequestCancelledRequest(message)) {
       (async (): Promise<MarkRequestCancelledResponse> => {
         try {

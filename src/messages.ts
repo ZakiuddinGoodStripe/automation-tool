@@ -279,6 +279,8 @@ export interface ReadDayRequest {
   date: string; // yyyy-mm-dd
   provider: string;
   switchProvider: boolean;
+  /** Read the calendar although the Add Appointment dialog is showing (after Save, to see whether the visit was saved). Only with `switchProvider` false, so nothing in the dialog is touched. */
+  whileDialogOpen?: boolean;
 }
 /** `open`: the times the provider takes appointments that day (HH:mm ranges); null when the calendar showed no areas. */
 export type ReadDayResponse =
@@ -289,7 +291,8 @@ export const isReadDayRequest = (m: unknown): m is ReadDayRequest => {
   return (
     typeof r === 'object' && r !== null && r.type === 'READ_DAY' &&
     typeof r.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(r.date) &&
-    typeof r.provider === 'string' && typeof r.switchProvider === 'boolean'
+    typeof r.provider === 'string' && typeof r.switchProvider === 'boolean' &&
+    (r.whileDialogOpen === undefined || typeof r.whileDialogOpen === 'boolean')
   );
 };
 
@@ -347,7 +350,8 @@ export interface PressSaveRequest {
   type: 'PRESS_SAVE';
   form: 'patient' | 'appointment';
 }
-export type PressSaveResponse = { ok: true } | { ok: false; error: string; pressed: boolean };
+/** `pressed`: Save was clicked. `blocked`: a validation warning that a person must answer is showing, so nothing is saved yet. */
+export type PressSaveResponse = { ok: true } | { ok: false; error: string; pressed: boolean; blocked?: boolean };
 export const isPressSaveRequest = (m: unknown): m is PressSaveRequest => {
   const r = m as Record<string, unknown> | null;
   return typeof r === 'object' && r !== null && r.type === 'PRESS_SAVE' && (r.form === 'patient' || r.form === 'appointment');
@@ -483,3 +487,11 @@ export interface EyefinityLoginRequest {
 export type EyefinityLoginResponse = { ok: true; login: { officeId: string; username: string; password: string } } | { ok: false; error: string };
 export const isEyefinityLoginRequest = (m: unknown): m is EyefinityLoginRequest =>
   typeof m === 'object' && m !== null && (m as { type?: unknown }).type === 'EYEFINITY_LOGIN';
+
+/** Content script -> background: answer after `ms` (at most 5 s). The background's timers are not slowed down while a tab is hidden. */
+export interface WakeAfterRequest {
+  type: 'WAKE_AFTER';
+  ms: number;
+}
+export const isWakeAfterRequest = (m: unknown): m is WakeAfterRequest =>
+  typeof m === 'object' && m !== null && (m as { type?: unknown }).type === 'WAKE_AFTER' && typeof (m as { ms?: unknown }).ms === 'number';

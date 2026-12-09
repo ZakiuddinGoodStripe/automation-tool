@@ -8,8 +8,11 @@ vi.mock('../api/pendingRequests', () => ({
   markRequestScheduled: vi.fn(),
 }));
 
+vi.mock('../api/claimRequest', () => ({ claimRequest: vi.fn(), clientId: async () => 'c1' }));
+
+import { markRequestScheduled } from '../api/pendingRequests';
 import { createRunner } from './runner';
-import { RUN_STATE_KEY, STAGES_KEY, SYNC_JOB, type RunState } from './runState';
+import { RUN_LOG_KEY, RUN_STATE_KEY, STAGES_KEY, SYNC_JOB, type RunState } from './runState';
 import type { SendDeps } from '../api/sendAppointments';
 import type { SyncOutcome } from './calendarSync';
 
@@ -216,5 +219,112 @@ describe('runner stop', () => {
     expect(stages().r1).toEqual(stage);
     release();
     await settle();
+  });
+});
+
+describe('runner save, the calendar decides', () => {
+  let session: Record<string, unknown>;
+  let local: Record<string, unknown>;
+  let sent: string[];
+  let saveReply: unknown;
+  let slotOpen: boolean;
+  let readDay: (n: number) => unknown;
+  let reads: number;
+
+  const request = {
+    id: 'r1',
+    status: 'approved',
+    patient: { firstName: 'Ann', lastName: 'Lee' },
+    appointment: { type: 'Exam', provider: 'Dr P', date: '2026-12-10', startTime: '09:00', endTime: '09:30' },
+  };
+  const visit = { appointmentId: 'v9', patientId: null, firstName: 'Ann', lastName: 'Lee', date: '2026-12-10', startTime: '09:00', status: [] };
+  const found = () => ({ ok: true, appointments: [visit], areas: null });
+  const stored = () => session[RUN_STATE_KEY] as RunState;
+  const stillOpen = { ok: false, pressed: true, error: 'Save was pressed but the form is still open. Fix it in Eyefinity and click Save yourself.' };
+
+  async function run() {
+    const runner = createRunner({} as SendDeps, async () => ({ kind: 'sent' }));
+    await runner.enqueue('r1');
+    await vi.advanceTimersByTimeAsync(60_000);
+  }
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    session = {};
+    local = {};
+    sent = [];
+    saveReply = { ok: true };
+    slotOpen = true;
+    reads = 0;
+    readDay = found;
+    vi.mocked(markRequestScheduled).mockReset();
+    listPending.mockReset();
+    listPending.mockResolvedValue([request]);
+    vi.stubGlobal('browser', {
+      storage: {
+        session: {
+          get: async (k: string) => ({ [k]: session[k] }),
+          set: async (items: Record<string, unknown>) => void Object.assign(session, items),
+        },
+        local: {
+          get: async (k: string) => ({ [k]: local[k] }),
+          set: async (items: Record<string, unknown>) => void Object.assign(local, items),
+        },
+      },
+      tabs: {
+        query: async () => [{ id: 1, url: 'https://pm.eyefinity.com/x', active: true }],
+        sendMessage: async (_id: number, m: { type: string }) => {
+          sent.push(m.type);
+          switch (m.type) {
+            case 'CAPTURE_SCHEMA': return { ok: true, request: { formType: 'newAppointmentForm', captureId: 'c' } };
+            case 'READ_APPT_SLOT': return { ok: true, open: slotOpen, resource: 'Dr P', date: '12/10/2026', time: '9:00 AM' };
+            case 'APPLY_FILL': return { ok: true, report: { results: [], noData: [], notBound: [], labels: {} } };
+            case 'SET_CONFIRMATION': return { ok: true };
+            case 'PRESS_SAVE': return saveReply;
+            case 'READ_DAY': return readDay(++reads);
+            case 'CLOSE_APPT_DIALOG': return { ok: true, wasOpen: true };
+          }
+          return undefined;
+        },
+      },
+    });
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  it('marks the visit scheduled and closes the left-over dialog when Save reported a form still open', async () => {
+    saveReply = stillOpen;
+    await run();
+    expect(markRequestScheduled).toHaveBeenCalledTimes(1);
+    expect(sent).toContain('CLOSE_APPT_DIALOG');
+    expect(stored().notes.r1).toBeUndefined();
+  });
+
+  it('retries a calendar read that fails', async () => {
+    readDay = (n) => {
+      if (n === 1) throw new Error('A dialog is open in Eyefinity. Close it first.');
+      return n === 2 ? { ok: false, error: 'The calendar is not loaded.' } : found();
+    };
+    await run();
+    expect(reads).toBe(3);
+    expect(markRequestScheduled).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not read the calendar when a warning is waiting for a person', async () => {
+    saveReply = { ok: false, pressed: true, blocked: true, error: 'Eyefinity warns: Provider unavailable. Review it in Eyefinity and choose yourself.' };
+    await run();
+    expect(reads).toBe(0);
+    expect(markRequestScheduled).not.toHaveBeenCalled();
+    expect(stored().notes.r1).toMatchObject({ kind: 'error', text: expect.stringContaining('Eyefinity warns') });
+    expect((local[RUN_LOG_KEY] as { outcome: string }[])[0]).toMatchObject({ id: 'r1', outcome: 'error' });
+  });
+
+  it('says so when Save worked but the visit never shows on the calendar', async () => {
+    readDay = () => ({ ok: true, appointments: [], areas: null });
+    await run();
+    expect(markRequestScheduled).not.toHaveBeenCalled();
+    expect(stored().notes.r1).toMatchObject({ kind: 'info', text: expect.stringContaining('Saved, but not on') });
   });
 });

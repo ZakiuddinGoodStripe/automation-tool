@@ -34,6 +34,9 @@ export const SYNC_JOB = 'calendar-sync';
 export type Stage = { before: string[]; step: 'opened' | 'patient' | 'filled'; at: number };
 export const STAGES_KEY = 'chartfill.pendingStages';
 
+/** The last runs' step-by-step trace, in storage.local, for finding out why a live run failed. */
+export const RUN_LOG_KEY = 'chartfill.runLog';
+
 /**
  * The state after the background was stopped mid-run: the busy request goes first in the queue again, and a watch on
  * an open patient form is kept until it runs out, so the queue does not fill that form with someone else.

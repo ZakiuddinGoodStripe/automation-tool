@@ -103,7 +103,27 @@ export default defineContentScript({
     const replySearch = (payload: unknown) =>
       document.dispatchEvent(new CustomEvent('chartfill:patient-search-response', { detail: JSON.stringify(payload) }));
 
-    const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+    // This page-world script is throttled with its hidden tab and has no extension API, so waits are relayed to the content
+    // script (content.ts), which gets them from the background. Without an answer it falls back to a plain timer.
+    const sleep = (ms: number) =>
+      new Promise<void>((resolve) => {
+        const id = crypto.randomUUID();
+        const finish = () => {
+          document.removeEventListener('chartfill:wake-response', onWake);
+          clearTimeout(fallback);
+          resolve();
+        };
+        const onWake = (event: Event) => {
+          try {
+            if ((JSON.parse(String((event as CustomEvent<unknown>).detail)) as { id: string }).id === id) finish();
+          } catch {
+            // Not ours.
+          }
+        };
+        const fallback = setTimeout(finish, ms + 2000);
+        document.addEventListener('chartfill:wake-response', onWake);
+        document.dispatchEvent(new CustomEvent('chartfill:wake-request', { detail: JSON.stringify({ id, ms }) }));
+      });
     const until = async (test: () => boolean, ms: number) => {
       const end = Date.now() + ms;
       while (Date.now() < end) {
@@ -176,10 +196,12 @@ export default defineContentScript({
     }
 
     /** One provider's appointments on one day, without the patient lookups (quick). The week shown is put back after. */
-    async function readDay(date: string, provider: string, pick: boolean) {
+    async function readDay(date: string, provider: string, pick: boolean, whileDialogOpen = false) {
       const scheduler = (window as unknown as { scheduler?: SchedulerLike }).scheduler;
       if (!scheduler?.getEvents) throw new Error('The appointment calendar is not loaded. Open Appointments > Calendar and reload the page.');
-      if (modalOpen()) throw new Error('A dialog is open in Eyefinity. Close it first.');
+      // After Save the dialog can be left showing although the visit is saved, and the calendar is the truth. Reading events
+      // changes nothing, and without `pick` the Resource box is never touched (a wrong provider throws), so that read is safe.
+      if (modalOpen() && !(whileDialogOpen && !pick)) throw new Error('A dialog is open in Eyefinity. Close it first.');
       await ensureProvider(provider, pick);
       const day = parseDateKey(date);
       if (!day) throw new Error('Choose a valid date.');
@@ -303,7 +325,7 @@ export default defineContentScript({
       op: 'status' | 'search' | 'verify' | 'openSlot' | 'openVisit' | 'readDay' | 'checkPage';
       appointmentId?: string;
       slot?: { provider: string; date: string; startTime: string; endTime?: string };
-      day?: { date: string; provider: string; switchProvider: boolean };
+      day?: { date: string; provider: string; switchProvider: boolean; whileDialogOpen?: boolean };
       query?: PatientQuery;
       patient?: { id: string; firstName: string; lastName: string; dateOfBirth: string };
     };
@@ -326,7 +348,7 @@ export default defineContentScript({
           await openVisit(parsed.appointmentId);
           replySearch({ requestId, ok: true });
         } else if (parsed.op === 'readDay' && parsed.day) {
-          replySearch({ requestId, ok: true, ...(await readDay(parsed.day.date, parsed.day.provider, parsed.day.switchProvider)) });
+          replySearch({ requestId, ok: true, ...(await readDay(parsed.day.date, parsed.day.provider, parsed.day.switchProvider, parsed.day.whileDialogOpen)) });
         } else if (parsed.op === 'checkPage') {
           replySearch({ requestId, ok: true, problems: checkPage() });
         } else if (parsed.op === 'search' && parsed.query) {
@@ -355,7 +377,7 @@ export default defineContentScript({
         const deps: WaitDeps = {
           busy: () => inFlight > 0,
           count: () => scheduler.getEvents().length,
-          sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+          sleep,
           now: () => Date.now(),
         };
         const shown = readResource();

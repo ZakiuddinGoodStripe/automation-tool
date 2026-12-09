@@ -32,12 +32,15 @@ import {
 } from '../appointments/pendingRequests';
 import type { Appointment } from '../appointments/appointments';
 import type { SyncOutcome } from './calendarSync';
-import { EMPTY_RUN_STATE, RUN_STATE_KEY, restoreRunState, STAGES_KEY, SYNC_JOB, type Note, type RunState, type Stage } from './runState';
+import { EMPTY_RUN_STATE, RUN_LOG_KEY, RUN_STATE_KEY, restoreRunState, STAGES_KEY, SYNC_JOB, type Note, type RunState, type Stage } from './runState';
 
 // The Eyefinity runner, in the background: does each request's Eyefinity task start to finish, one at a time, whether
 // or not the side panel is open. Started by the web app (Create, Confirm) and by the panel's buttons.
 
 const STAGE_DAYS = 14;
+const RUN_LOG_KEEP = 30;
+// The waits before each calendar read after Save (about 19 s in all): Eyefinity redraws the calendar a moment after it saves.
+const SAVE_READ_WAITS = [1000, 1500, 2000, 2500, 3000, 4000, 5000];
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 const dayLabel = (ymd: string) => {
@@ -116,7 +119,12 @@ export function createRunner(deps: SendDeps, runSync: (watching: boolean) => Pro
     state = { ...state, ...patch };
     return browser.storage.session.set({ [RUN_STATE_KEY]: state });
   };
-  const step = (id: string, text: string) => save({ busy: { id, step: text } });
+  // The steps of the run in progress, kept for the run log.
+  let trace: { id: string; steps: { t: number; text: string }[] } | null = null;
+  const step = (id: string, text: string) => {
+    if (trace?.id === id) trace.steps.push({ t: Date.now(), text });
+    return save({ busy: { id, step: text } });
+  };
   const setNote = (id: string, note: Note | null) => {
     const notes = { ...state.notes };
     if (note) notes[id] = note;
@@ -148,6 +156,48 @@ export function createRunner(deps: SendDeps, runSync: (watching: boolean) => Pro
     return day.appointments;
   }
 
+  /** The calendar read after Save: the Add Appointment dialog may still be showing, and the provider is never switched. */
+  async function readDayAfterSave(r: PendingRequest, tabId: number): Promise<Appointment[]> {
+    await step(r.id, `Reading ${r.appointment.provider}'s calendar…`);
+    const day = (await browser.tabs.sendMessage(tabId, { type: 'READ_DAY', date: r.appointment.date, provider: r.appointment.provider, switchProvider: false, whileDialogOpen: true })) as
+      | ReadDayResponse
+      | undefined;
+    if (!day) throw new Error('Reload the Eyefinity page (F5), then try again.');
+    if (!day.ok) throw new Error(day.error);
+    return day.appointments;
+  }
+
+  /**
+   * After Save the calendar, not the dialog, says whether the visit was saved. Reads it until `test` returns something,
+   * or the waits run out. A read that fails is remembered and tried again, never fatal; `lastError` is set only when no
+   * read worked at all.
+   */
+  async function pollCalendar<T>(r: PendingRequest, tabId: number, test: (day: Appointment[]) => T | undefined): Promise<{ hit?: T; lastError?: string }> {
+    let lastError: string | undefined;
+    let anyRead = false;
+    for (const wait of SAVE_READ_WAITS) {
+      await sleep(wait);
+      try {
+        const hit = test(await readDayAfterSave(r, tabId));
+        anyRead = true;
+        if (hit !== undefined) return { hit };
+      } catch (err) {
+        lastError = friendly(err);
+      }
+    }
+    return anyRead ? {} : { lastError };
+  }
+
+  /** Eyefinity sometimes saves but leaves an empty Add Appointment shell showing. The visit is saved, so Cancel on it loses nothing; its result is ignored. */
+  async function closeLeftoverDialog(tabId: number) {
+    try {
+      const slot = (await browser.tabs.sendMessage(tabId, { type: 'READ_APPT_SLOT' })) as ReadApptSlotResponse | undefined;
+      if (slot?.open) await browser.tabs.sendMessage(tabId, { type: 'CLOSE_APPT_DIALOG' });
+    } catch {
+      // The visit is saved either way.
+    }
+  }
+
   async function markScheduled(r: PendingRequest, externalAppointmentId: string, confirmation?: 'not_confirmed' | 'confirmed') {
     await step(r.id, 'Marking it done…');
     await markRequestScheduled(r.id, externalAppointmentId, r.appointment, deps, confirmation);
@@ -166,18 +216,23 @@ export function createRunner(deps: SendDeps, runSync: (watching: boolean) => Pro
     if (!conf.ok) throw stop('error', `${verified}Filled. ${conf.error} Then click Save in Eyefinity and press Confirm it's saved.`);
     await step(r.id, 'Saving in Eyefinity…');
     const saved = (await browser.tabs.sendMessage(tabId, { type: 'PRESS_SAVE', form: 'appointment' })) as PressSaveResponse;
-    if (!saved.ok) throw stop('error', `${saved.error} Then press Confirm it's saved.`);
-    // The calendar redraws a moment after the dialog closes.
-    for (let attempt = 0; attempt < 4; attempt++) {
-      await sleep(1500);
-      const day = await readDay(r, tabId);
-      const found = findSavedAppointment(day, r, (await stageOf(r.id))?.before);
-      if (found.ok) return await markScheduled(r, found.appointmentId, label === 'Confirmed' ? 'confirmed' : 'not_confirmed');
-      if (found.reason === 'ambiguous') {
-        throw stop('error', `Two new visits for ${r.patient.firstName} ${r.patient.lastName} on ${dayLabel(r.appointment.date)}. Delete the duplicate in Eyefinity, then press Confirm it's saved.`);
-      }
+    // Save never clicked, or a warning is waiting for a person: nothing is saved yet. Any other failure may still have saved
+    // the visit (Eyefinity can leave its dialog showing), so the calendar decides.
+    if (!saved.ok && (!saved.pressed || saved.blocked)) throw stop('error', `${saved.error} Then press Confirm it's saved.`);
+    const before = (await stageOf(r.id))?.before;
+    const { hit, lastError } = await pollCalendar(r, tabId, (day) => {
+      const found = findSavedAppointment(day, r, before);
+      return found.ok || found.reason === 'ambiguous' ? found : undefined;
+    });
+    if (hit?.ok) {
+      await closeLeftoverDialog(tabId);
+      return await markScheduled(r, hit.appointmentId, label === 'Confirmed' ? 'confirmed' : 'not_confirmed');
     }
-    throw stop('info', `Saved, but not on ${r.appointment.provider}'s calendar yet. Press Confirm it's saved in a moment.`);
+    if (hit) {
+      throw stop('error', `Two new visits for ${r.patient.firstName} ${r.patient.lastName} on ${dayLabel(r.appointment.date)}. Delete the duplicate in Eyefinity, then press Confirm it's saved.`);
+    }
+    if (!saved.ok) throw stop('error', `${saved.error} Then press Confirm it's saved.`);
+    throw stop('info', `Saved, but not on ${r.appointment.provider}'s calendar yet. Press Confirm it's saved in a moment.${lastError ? ` The last calendar read failed: ${lastError}` : ''}`);
   }
 
   /** Waits for the operator to save the Add New Patient form, then puts the request back in the queue by itself. */
@@ -385,14 +440,18 @@ export function createRunner(deps: SendDeps, runSync: (watching: boolean) => Pro
     if (!conf.ok) throw stop('error', `${conf.error} Then click Save in Eyefinity and press ${again}.`);
     await step(r.id, 'Saving in Eyefinity…');
     const saved = (await browser.tabs.sendMessage(tabId, { type: 'PRESS_SAVE', form: 'appointment' })) as PressSaveResponse;
-    if (!saved.ok) throw stop('error', `${saved.error} Then press ${again}.`);
-    for (let attempt = 0; attempt < 4; attempt++) {
-      await sleep(1500);
-      const after = await visitNow();
+    if (!saved.ok && (!saved.pressed || saved.blocked)) throw stop('error', `${saved.error} Then press ${again}.`);
+    const { hit, lastError } = await pollCalendar(r, tabId, (day) => {
+      const after = day.find((a) => a.appointmentId === r.externalAppointmentId);
       // An event that does not carry the flag cannot be read back: the closed dialog after Save is the answer then.
-      if (after && (after.confirmed === want || after.confirmed === undefined)) return await report();
+      return after && (after.confirmed === want || after.confirmed === undefined) ? true : undefined;
+    });
+    if (hit) {
+      await closeLeftoverDialog(tabId);
+      return await report();
     }
-    throw stop('info', `Saved, but Eyefinity does not show ${label} yet. Press ${again} in a moment.`);
+    if (!saved.ok) throw stop('error', `${saved.error} Then press ${again}.`);
+    throw stop('info', `Saved, but Eyefinity does not show ${label} yet. Press ${again} in a moment.${lastError ? ` The last calendar read failed: ${lastError}` : ''}`);
   }
 
   /** A move or cancel task: the operator changes the visit in Eyefinity; this checks the calendar and reports it. */
@@ -419,8 +478,34 @@ export function createRunner(deps: SendDeps, runSync: (watching: boolean) => Pro
   // Options for the next run of a request, set by the patient-form watcher.
   const runOpts = new Map<string, { afterPatient?: boolean }>();
 
-  /** Runs one request's task; true when it is done in Eyefinity and reported. */
+  /** Runs one request's task and keeps its step-by-step trace in the run log (storage.local), newest first, for diagnosing live failures. */
   async function runOne(id: string): Promise<boolean> {
+    const startedAt = Date.now();
+    trace = { id, steps: [] };
+    let done = false;
+    let thrown: string | undefined;
+    try {
+      done = await runTask(id);
+      return done;
+    } catch (err) {
+      thrown = friendly(err);
+      throw err;
+    } finally {
+      const steps = trace.steps;
+      trace = null;
+      const note = thrown ?? state.notes[id]?.text;
+      const outcome = done ? 'done' : thrown ? 'error' : (state.notes[id]?.kind ?? 'error');
+      try {
+        const old = ((await browser.storage.local.get(RUN_LOG_KEY))[RUN_LOG_KEY] as unknown[] | undefined) ?? [];
+        await browser.storage.local.set({ [RUN_LOG_KEY]: [{ id, startedAt, endedAt: Date.now(), outcome, ...(note ? { note } : {}), steps }, ...old].slice(0, RUN_LOG_KEEP) });
+      } catch {
+        // The log is only a diagnostic aid.
+      }
+    }
+  }
+
+  /** Runs one request's task; true when it is done in Eyefinity and reported. */
+  async function runTask(id: string): Promise<boolean> {
     await setNote(id, null);
     await step(id, 'Getting the booking…');
     const r = (await listPendingRequests(deps)).find((x) => x.id === id);

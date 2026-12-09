@@ -1,6 +1,7 @@
 import type { PlannedWrite } from './planWriteBack';
 import { notify, setNativeValue } from './domEvents';
 import { fillSearchSelect, textHasCode } from './searchSelect';
+import { sleep } from '../timing/sleep';
 import type { FieldDriver, FieldValue } from './types';
 
 export type FillStatus =
@@ -142,7 +143,7 @@ async function waitUntilEnabled(doc: Document, selector: string, ms: number): Pr
     if (!el) return null;
     if (!el.disabled) return el;
     if (Date.now() >= deadline) return null;
-    await new Promise((r) => setTimeout(r, POLL_MS));
+    await sleep(POLL_MS);
   }
 }
 
@@ -299,7 +300,7 @@ export async function applyWrites(
           // The list is built from the diagnoses entered above and can lag the field being enabled.
           const deadline = Date.now() + optionsWaitMs;
           while (resolved.missing && !resolved.ambiguous && Date.now() < deadline) {
-            await new Promise((r) => setTimeout(r, POLL_MS));
+            await sleep(POLL_MS);
             resolved = resolveAll();
           }
         }

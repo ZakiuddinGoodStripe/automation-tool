@@ -3,6 +3,8 @@ import { detectForm } from '../src/forms/detectForm';
 import { captureSchema } from '../src/capture/captureSchema';
 import { bindSpecs } from '../src/capture/bindFields';
 import { isInsuranceOnly, readValidationDialog } from '../src/calendar/validationDialog';
+import { watchSave } from '../src/calendar/saveOutcome';
+import { sleep, useSleeper } from '../src/timing/sleep';
 import { buildRequest, extractContext } from '../src/capture/buildRequest';
 import { planWriteBack } from '../src/capture/planWriteBack';
 import { applyWrites } from '../src/capture/applyWrites';
@@ -41,6 +43,24 @@ import {
 export default defineContentScript({
   matches: ['https://pm.eyefinity.com/*'],
   main() {
+    // Waits go through the background, whose timers Chrome does not slow down when this tab is hidden. If the extension
+    // context is gone, fall back to a plain timer.
+    useSleeper((ms) =>
+      browser.runtime.sendMessage({ type: 'WAKE_AFTER', ms }).then(
+        () => undefined,
+        () => new Promise<void>((r) => setTimeout(r, ms)),
+      ),
+    );
+    // The page-world bridge has no extension API, so it asks here for the same unthrottled wait.
+    document.addEventListener('chartfill:wake-request', (event) => {
+      try {
+        const { id, ms } = JSON.parse(String((event as CustomEvent<unknown>).detail)) as { id: string; ms: number };
+        void sleep(ms).then(() => document.dispatchEvent(new CustomEvent('chartfill:wake-response', { detail: JSON.stringify({ id }) })));
+      } catch {
+        // Not a wake request.
+      }
+    });
+
     // The key -> field map for the latest capture.
     let lastCapture: {
       request: FieldRequest;
@@ -188,7 +208,7 @@ export default defineContentScript({
         return relayEhr({ op: 'openSlot', slot: { provider: message.provider, date: message.date, startTime: message.startTime, endTime: message.endTime } }, sendResponse);
       }
       if (isReadDayRequest(message)) {
-        return relayEhr({ op: 'readDay', day: { date: message.date, provider: message.provider, switchProvider: message.switchProvider } }, sendResponse);
+        return relayEhr({ op: 'readDay', day: { date: message.date, provider: message.provider, switchProvider: message.switchProvider, whileDialogOpen: message.whileDialogOpen } }, sendResponse);
       }
       if (isCheckCalendarRequest(message)) return relayEhr({ op: 'checkPage' }, sendResponse);
       if (isOpenVisitRequest(message)) return relayEhr({ op: 'openVisit', appointmentId: message.appointmentId }, sendResponse);
@@ -215,8 +235,8 @@ export default defineContentScript({
           rows[0]!.querySelector<HTMLElement>('td')!.click();
           const service = () => document.querySelector<HTMLSelectElement>('#addApptModal select#serviceTypes');
           const end = Date.now() + 6000;
-          while (Date.now() < end && service()?.disabled !== false) await new Promise((r) => setTimeout(r, 150));
-          await new Promise((r) => setTimeout(r, 500));
+          while (Date.now() < end && service()?.disabled !== false) await sleep(150);
+          await sleep(500);
           sendResponse(service()?.disabled === false ? { ok: true } : { ok: false, error: 'Eyefinity did not take the patient. Click the patient row yourself.' });
         })();
         return true;
@@ -229,12 +249,12 @@ export default defineContentScript({
           if (!button || button.disabled) return sendResponse({ ok: false, error: 'Could not find the Search button in Eyefinity. Press Search yourself.' });
           button.click();
           // The result table is redrawn by the page; give it time to start, then wait until it stops changing.
-          await new Promise((r) => setTimeout(r, 1200));
+          await sleep(1200);
           const read = () => document.querySelector('#addApptModal table[id^="DataTables_Table_"] tbody')?.textContent ?? '';
           let last = read();
           let same = 0;
           for (let i = 0; i < 80 && same < 4; i++) {
-            await new Promise((r) => setTimeout(r, 150));
+            await sleep(150);
             const now = read();
             same = now === last ? same + 1 : 0;
             last = now;
@@ -269,7 +289,7 @@ export default defineContentScript({
             button.click();
             const end = Date.now() + 4000;
             const formShown = () => [...document.querySelectorAll<HTMLElement>('input[id^="ui-id-"][id$="_primaryPhone"]')].some(visible);
-            while (Date.now() < end && !formShown()) await new Promise((r) => setTimeout(r, 100));
+            while (Date.now() < end && !formShown()) await sleep(100);
             // The form shows at once but loads its drop-down lists (and copies the searched name in) a moment later, and
             // would overwrite anything filled before then. Wait until the lists are there, then let it settle.
             const phone = [...document.querySelectorAll<HTMLElement>('input[id^="ui-id-"][id$="_primaryPhone"]')].find(visible);
@@ -279,8 +299,8 @@ export default defineContentScript({
             // The required (MU) lists load the same way; waited for only where the form has them.
             const later = ['referral', 'preferredLanguage', 'race', 'ethnicity'].filter((s) => document.getElementById(prefix + s));
             const loaded = () => lists.every(listed) && later.every(listed);
-            while (prefix && Date.now() < end + 6000 && !loaded()) await new Promise((r) => setTimeout(r, 100));
-            if (formShown()) await new Promise((r) => setTimeout(r, 1000));
+            while (prefix && Date.now() < end + 6000 && !loaded()) await sleep(100);
+            if (formShown()) await sleep(1000);
             response = formShown() && (!prefix || lists.every(listed))
               ? { ok: true, state: 'clicked' }
               : { ok: false, error: 'The Add New Patient form did not open. Press + Patient in Eyefinity yourself.' };
@@ -317,58 +337,23 @@ export default defineContentScript({
           }
           const stillOpen = message.form === 'patient' ? patientShown : apptShown;
           buttons[0]!.click();
-          // Eyefinity may stop on its "Appointment Validation" dialog (a visit with no insurance yet). That one warning, and
-          // only that, is accepted with "Schedule appointment". Any other warning is left for a person. The
-          // appointment form is hidden while the dialog shows, so the dialog is checked before the form counts as closed.
-          // Eyefinity ignores a click made while the dialog is still opening (it animates in), so the click waits until the
-          // dialog has been showing for a moment, and is repeated (at most three times) while it stays open.
-          let clicks = 0;
-          let lastClick = 0;
-          let seenSince = 0;
-          let scheduledSince = 0;
-          let closedSince = 0;
-          const end = Date.now() + 15_000;
-          while (Date.now() < end) {
-            const warning = readValidationDialog(document, shown);
-            if (warning) {
-              closedSince = 0;
-              scheduledSince = 0;
-              seenSince ||= Date.now();
-              if (!isInsuranceOnly(warning.items) || !warning.schedule) {
-                return sendResponse({ ok: false, pressed: true, error: `Eyefinity warns: ${warning.items}. Review it in Eyefinity and choose yourself.` } satisfies PressSaveResponse);
-              }
-              if (Date.now() - seenSince >= 700 && clicks < 3 && Date.now() - lastClick >= 2000) {
-                clicks++;
-                lastClick = Date.now();
-                warning.schedule.click();
-              }
-            } else if (!stillOpen()) {
-              closedSince ||= Date.now();
-              if (Date.now() - closedSince > 800) return sendResponse({ ok: true } satisfies PressSaveResponse); // the pause lets a validation dialog appear
-            } else if (clicks > 0) {
-              // Schedule was pressed and its dialog is gone. Eyefinity can leave an empty Add Appointment shell open after that,
-              // although the visit is saved: that is not a failure. The calendar check that follows confirms the visit.
-              scheduledSince ||= Date.now();
-              if (Date.now() - scheduledSince > 1500) return sendResponse({ ok: true } satisfies PressSaveResponse);
-            } else {
-              closedSince = 0;
-            }
-            await new Promise((r) => setTimeout(r, 200));
-          }
-          if (/Appointment Validation/i.test(document.body.innerText)) {
-            return sendResponse({ ok: false, pressed: true, error: `Eyefinity is still showing its Appointment Validation dialog after ChartFill pressed Schedule appointment ${clicks} time${clicks === 1 ? '' : 's'}. Press it yourself.` } satisfies PressSaveResponse);
-          }
-          const why = [...document.querySelectorAll<HTMLElement>('#addApptModal .field-validation-error, #addApptModal .text-danger, #addApptModal .alert, .bootbox .modal-body, .toast-message')]
-            .filter(shown)
-            .map((e) => (e.textContent ?? '').replace(/\s+/g, ' ').trim())
-            .filter(Boolean)
-            .slice(0, 3)
-            .join(' ');
-          sendResponse({
-            ok: false,
-            pressed: true,
-            error: `Save was pressed but the form is still open${why ? `: ${why}` : ''}. Fix it in Eyefinity and click Save yourself.`,
-          } satisfies PressSaveResponse);
+          sendResponse(
+            await watchSave({
+              now: () => Date.now(),
+              sleep,
+              readWarning: () => readValidationDialog(document, shown),
+              isInsuranceOnly,
+              stillOpen,
+              validationTextShown: () => /Appointment Validation/i.test(document.body.innerText),
+              pageErrors: () =>
+                [...document.querySelectorAll<HTMLElement>('#addApptModal .field-validation-error, #addApptModal .text-danger, #addApptModal .alert, .bootbox .modal-body, .toast-message')]
+                  .filter(shown)
+                  .map((e) => (e.textContent ?? '').replace(/\s+/g, ' ').trim())
+                  .filter(Boolean)
+                  .slice(0, 3)
+                  .join(' '),
+            }),
+          );
         })();
         return true;
       }
@@ -394,7 +379,7 @@ export default defineContentScript({
           const end = Date.now() + 5000;
           let closedSince = 0;
           while (Date.now() < end) {
-            await new Promise((r) => setTimeout(r, 200));
+            await sleep(200);
             if (apptShown()) closedSince = 0;
             else {
               closedSince ||= Date.now();

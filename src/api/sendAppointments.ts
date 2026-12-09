@@ -224,7 +224,7 @@ async function loadPaymentModes(target: Target, deps: SendDeps): Promise<TextVal
 
 /**
  * Sends the whole calendar read in one call. The service treats the range as complete: scheduled visits in it that are
- * missing from the read are removed, so an empty read is sent too and callers must never pass a partial one.
+ * missing from the read are removed (for the read's provider only), so an empty read is sent too and callers must never pass a partial one.
  * Runs in the background worker only, so the token never reaches the page.
  */
 export async function sendAppointments(payload: AppointmentExport, deps: SendDeps): Promise<SendAppointmentsResult> {
@@ -234,6 +234,8 @@ export async function sendAppointments(payload: AppointmentExport, deps: SendDep
   const body = {
     from: payload.from,
     to: payload.to,
+    // Only the provider the read was made for can be seen missing; without one the service removes nothing.
+    ...(payload.provider ? { provider: payload.provider } : {}),
     appointments: payload.appointments.map((a) =>
       toCheckIn(a, pickPaymentMode(modes, hasInsurance(a.medicalInsurance) || hasInsurance(a.visionInsurance))),
     ),

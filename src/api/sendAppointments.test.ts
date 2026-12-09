@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { shownProvider } from '../appointments/appointments';
 import { pickPaymentMode, sendAppointments, signOut, testAppointmentsConnection, toCheckIn, SendAppointmentsError, type SendDeps } from './sendAppointments';
 import { buildExport, type Appointment } from '../appointments/appointments';
 import { DEFAULT_SETTINGS, type Settings } from '../settings/settings';
@@ -102,6 +103,20 @@ describe('sendAppointments', () => {
     expect(body.appointments).toHaveLength(2);
     expect(body.appointments[0]).toMatchObject({ externalAppointmentId: '1', paymentMode: 'Cash' });
     expect(body.appointments[1]).toMatchObject({ externalAppointmentId: '2', paymentMode: 'Insurance' });
+  });
+
+  it('sends the provider the read was made for, so the service removes only that provider visits', async () => {
+    const spy = vi.fn(async (_u: string, _i: RequestInit) => json(syncAnswer()));
+    const exp = buildExport('2026-11-01', '2026-11-07', [], new Date('2026-11-03T00:00:00Z'), 'exp-1', shownProvider(['Bhuta, Priya']));
+    await sendAppointments(exp, deps({ fetch: spy as unknown as typeof fetch }));
+    expect(JSON.parse(String(spy.mock.calls[0]![1].body))).toMatchObject({ provider: 'Bhuta, Priya', appointments: [] });
+  });
+
+  it.each([[[]], [['Bhuta, Priya', 'Lee, Ann']]])('omits the provider when %j is shown, so the service removes nothing', async (shown) => {
+    const spy = vi.fn(async (_u: string, _i: RequestInit) => json(syncAnswer()));
+    const exp = buildExport('2026-11-01', '2026-11-07', [], new Date('2026-11-03T00:00:00Z'), 'exp-1', shownProvider(shown));
+    await sendAppointments(exp, deps({ fetch: spy as unknown as typeof fetch }));
+    expect(JSON.parse(String(spy.mock.calls[0]![1].body))).not.toHaveProperty('provider');
   });
 
   it('reports refused appointments from the answer', async () => {

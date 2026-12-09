@@ -6,6 +6,7 @@ import {
   type PatientDetails,
   type SchedulerLike,
   type WaitDeps,
+  shownProvider,
   withProvider,
 } from '../src/appointments/appointments';
 import { dayShading, highlightStart, providerProblem, slotStart, type DayArea } from '../src/calendar/openSlot';
@@ -391,7 +392,7 @@ export default defineContentScript({
         const result = await pageLock(async () => {
           const shown = readResource();
           const read = await collectAppointments(scheduler, from, to, deps);
-          return { ...read, appointments: withProvider(read.appointments, shown) };
+          return { ...read, appointments: withProvider(read.appointments, shown), provider: shownProvider(shown) };
         });
         // Read-only: asks for each patient's record the same way the page's own patient panel does.
         const lookupFailures = await attachPatientDetails(result.appointments, fetchPatientDetails);

@@ -59,7 +59,7 @@ function AppointmentsView({ settings }: { settings: Settings }) {
       const tabId = await getActiveTabId();
       const res = (await browser.tabs.sendMessage(tabId, { type: 'FETCH_APPOINTMENTS', from, to })) as FetchAppointmentsResponse;
       if (!res.ok) setError(res.error);
-      else setResult({ payload: buildExport(from, to, res.appointments), incompleteWeeks: res.incompleteWeeks, lookupFailures: res.lookupFailures ?? 0 });
+      else setResult({ payload: buildExport(from, to, res.appointments, undefined, undefined, res.provider), incompleteWeeks: res.incompleteWeeks, lookupFailures: res.lookupFailures ?? 0 });
     } catch (err) {
       setError(friendly(err));
     } finally {

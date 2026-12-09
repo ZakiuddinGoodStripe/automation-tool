@@ -181,7 +181,7 @@ export default defineContentScript({
             const payload = JSON.parse(String((event as CustomEvent<unknown>).detail)) as { requestId: string } & FetchAppointmentsResponse;
             if (payload.requestId !== requestId) return;
             finish(payload.ok
-              ? { ok: true, appointments: payload.appointments, incompleteWeeks: payload.incompleteWeeks, lookupFailures: payload.lookupFailures }
+              ? { ok: true, appointments: payload.appointments, incompleteWeeks: payload.incompleteWeeks, lookupFailures: payload.lookupFailures, provider: payload.provider }
               : { ok: false, error: payload.error });
           } catch {
             // Not our reply.

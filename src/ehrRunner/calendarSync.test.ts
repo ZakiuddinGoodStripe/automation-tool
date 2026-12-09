@@ -81,6 +81,19 @@ describe('runCalendarSync', () => {
   });
 });
 
+describe('runCalendarSync provider', () => {
+  it('sends the provider the read reported, even for an empty week', async () => {
+    const { deps, send } = make({ readAppointments: async () => ({ ok: true as const, appointments: [], incompleteWeeks: [], provider: 'Bhuta, Priya' }) });
+    await runCalendarSync(deps, false);
+    expect(send).toHaveBeenCalledWith(expect.objectContaining({ provider: 'Bhuta, Priya' }));
+  });
+  it('sends no provider when the read reported none', async () => {
+    const { deps, send } = make();
+    await runCalendarSync(deps, false);
+    expect((send.mock.calls[0] as unknown[])[0]).not.toHaveProperty('provider');
+  });
+});
+
 describe('runCalendarSync when the Eyefinity page is reloading', () => {
   const gone = () => new Error('Could not establish connection. Receiving end does not exist.');
 

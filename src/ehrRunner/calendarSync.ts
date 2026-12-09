@@ -60,6 +60,6 @@ export async function runCalendarSync(deps: CalendarSyncDeps, watching: boolean)
   if (!read.ok) return /calendar is not loaded/i.test(read.error) ? skip('The calendar is not open.') : { kind: 'failed', text: read.error };
   // A partial read would look like cancellations to the server, so it is not sent.
   if (read.incompleteWeeks.length > 0) return { kind: 'failed', text: 'The calendar was not fully read. Trying again soon.' };
-  await deps.send(buildExport(from, to, read.appointments, now));
+  await deps.send(buildExport(from, to, read.appointments, now, undefined, read.provider));
   return { kind: 'sent' };
 }

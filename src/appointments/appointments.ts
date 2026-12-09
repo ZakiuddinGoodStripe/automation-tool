@@ -206,8 +206,13 @@ export function parseCard(html: string): Pick<Appointment, 'age' | 'appointmentT
  * provider's. With anything but exactly one name shown, nothing is claimed.
  */
 export function withProvider(appointments: Appointment[], shown: string[]): Appointment[] {
-  const name = shown.length === 1 ? shown[0]!.trim() : '';
+  const name = shownProvider(shown);
   return name ? appointments.map((a) => ({ ...a, provider: name })) : appointments;
+}
+
+/** The provider of a read: the one name shown in the Resource box; undefined with none or several. */
+export function shownProvider(shown: string[]): string | undefined {
+  return (shown.length === 1 ? shown[0]!.trim() : '') || undefined;
 }
 
 /** Whether this event is a real appointment, as opposed to a block like "Closed" or an exception. */
@@ -330,6 +335,8 @@ export interface AppointmentExport {
   to: string;
   count: number;
   appointments: Appointment[];
+  /** The provider shown in the Resource box when the read was made; absent unless exactly one was shown. */
+  provider?: string;
 }
 
 export function buildExport(
@@ -338,6 +345,7 @@ export function buildExport(
   appointments: Appointment[],
   now = new Date(),
   exportId: string = crypto.randomUUID(),
+  provider?: string,
 ): AppointmentExport {
-  return { kind: 'appointments', exportId, exportedAt: now.toISOString(), from, to, count: appointments.length, appointments };
+  return { kind: 'appointments', exportId, exportedAt: now.toISOString(), from, to, count: appointments.length, appointments, ...(provider ? { provider } : {}) };
 }

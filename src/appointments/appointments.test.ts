@@ -4,6 +4,7 @@ import {
   collectAppointments,
   parseCard,
   parseDateKey,
+  shownProvider,
   toAppointment,
   toPatientDetails,
   attachPatientDetails,
@@ -167,6 +168,15 @@ describe('withProvider', () => {
     expect(withProvider(list, [' Bhuta, Priya '])[0]!.provider).toBe('Bhuta, Priya');
     expect(withProvider(list, [])[0]!.provider).toBeUndefined();
     expect(withProvider(list, ['A', 'B'])[0]!.provider).toBeUndefined();
+  });
+});
+
+describe('shownProvider', () => {
+  it('names the provider only when exactly one is shown', () => {
+    expect(shownProvider([' Bhuta, Priya '])).toBe('Bhuta, Priya');
+    expect(shownProvider([])).toBeUndefined();
+    expect(shownProvider(['A', 'B'])).toBeUndefined();
+    expect(shownProvider(['  '])).toBeUndefined();
   });
 });
 

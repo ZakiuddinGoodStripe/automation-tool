@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import type { CheckCalendarResponse, FetchPendingRequestsResponse } from '@/src/messages';
+import type { CheckCalendarResponse, FetchPendingRequestsResponse, StopEhrTaskResponse } from '@/src/messages';
 import { isShortcutMessage } from '@/src/messages';
 import { nearestDay, taskKind, toConfirmationLabel, toEhrTime, type PendingRequest } from '@/src/appointments/pendingRequests';
 import { nextLabel } from '@/src/ehrRunner/runner';
@@ -200,6 +200,12 @@ function PendingView({ settings, conn, onCount, onSettings }: { settings: Settin
 
   const start = (r: PendingRequest, refill = false) => void browser.runtime.sendMessage({ type: 'RUN_EHR_TASK', id: r.id, refill });
 
+  // The runner puts its own reasons on the card; only a refusal (it is busy) comes back here, and shows in the panel's error box.
+  const stopBooking = async (r: PendingRequest) => {
+    const res = (await browser.runtime.sendMessage({ type: 'STOP_EHR_TASK', id: r.id })) as StopEhrTaskResponse | undefined;
+    if (res && !res.ok) setLoadError(res.error);
+  };
+
   // The keyboard shortcut (Alt+Shift+N by default) runs the highlighted visit's next step.
   const runRef = useRef<() => void>(() => undefined);
   runRef.current = () => {
@@ -339,6 +345,11 @@ function PendingView({ settings, conn, onCount, onSettings }: { settings: Settin
                     {note?.kind === 'refill' && (
                       <button disabled={busyId !== null} onClick={() => start(r, true)}>
                         Fill again
+                      </button>
+                    )}
+                    {kind === 'approved' && stage && (
+                      <button disabled={busyId !== null} onClick={() => void stopBooking(r)}>
+                        Stop this booking
                       </button>
                     )}
                     {current && !busy && <Keys shortcut={shortcut} />}

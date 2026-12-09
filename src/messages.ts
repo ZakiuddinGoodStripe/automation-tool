@@ -353,6 +353,17 @@ export const isPressSaveRequest = (m: unknown): m is PressSaveRequest => {
   return typeof r === 'object' && r !== null && r.type === 'PRESS_SAVE' && (r.form === 'patient' || r.form === 'appointment');
 };
 
+/**
+ * Side panel (through the runner) -> Eyefinity tab: close the Add Appointment dialog without saving, by pressing its own
+ * Cancel once. `wasOpen` is false when the dialog was not showing. Never picks between several possible buttons.
+ */
+export interface CloseApptDialogRequest {
+  type: 'CLOSE_APPT_DIALOG';
+}
+export type CloseApptDialogResponse = { ok: true; wasOpen: boolean } | { ok: false; error: string };
+export const isCloseApptDialogRequest = (m: unknown): m is CloseApptDialogRequest =>
+  typeof m === 'object' && m !== null && (m as { type?: unknown }).type === 'CLOSE_APPT_DIALOG';
+
 /** Web app -> background: do this request's Eyefinity task now (a new booking, or a Confirmation Status to change). */
 export interface BookInEhrRequest {
   type: 'BOOK_IN_EHR';
@@ -370,6 +381,15 @@ export interface RunEhrTaskRequest {
 }
 export const isRunEhrTaskRequest = (m: unknown): m is RunEhrTaskRequest =>
   typeof m === 'object' && m !== null && (m as { type?: unknown }).type === 'RUN_EHR_TASK' && typeof (m as { id?: unknown }).id === 'string';
+
+/** Side panel -> background: stop this half-done booking. Undoes only ChartFill's own work; never cancels the patient's request. */
+export interface StopEhrTaskRequest {
+  type: 'STOP_EHR_TASK';
+  id: string;
+}
+export type StopEhrTaskResponse = { ok: true } | { ok: false; error: string };
+export const isStopEhrTaskRequest = (m: unknown): m is StopEhrTaskRequest =>
+  typeof m === 'object' && m !== null && (m as { type?: unknown }).type === 'STOP_EHR_TASK' && typeof (m as { id?: unknown }).id === 'string' && (m as { id: string }).id.length > 0;
 
 /** Web app -> background: where this request's Eyefinity task stands. */
 export interface EhrTaskStatusRequest {

@@ -2,6 +2,7 @@ import type {
   ApplyFillResponse,
   CaptureSchemaResponse,
   ClickNewPatientResponse,
+  CloseApptDialogResponse,
   ClickSearchResponse,
   OpenSlotResponse,
   OpenVisitResponse,
@@ -455,8 +456,9 @@ export function createRunner(deps: SendDeps, runSync: (watching: boolean) => Pro
     } catch (err) {
       outcome = { kind: 'failed', text: err instanceof Error ? err.message : String(err) };
     }
-    if (outcome.kind === 'sent') await save({ lastSync: { at: Date.now(), ok: true } });
-    else if (outcome.kind === 'failed') await save({ lastSync: { at: Date.now(), ok: false, text: outcome.text } });
+    if (outcome.kind === 'sent') await save({ lastSync: { at: Date.now(), ok: true }, syncWait: null });
+    else if (outcome.kind === 'failed') await save({ lastSync: { at: Date.now(), ok: false, text: outcome.text }, syncWait: null });
+    else await save({ syncWait: outcome.reason });
   }
 
   async function pump() {
@@ -525,6 +527,53 @@ export function createRunner(deps: SendDeps, runSync: (watching: boolean) => Pro
       if (state.watching?.id === id) return { state: 'stopped', text: 'Waiting for the new patient to be saved in Eyefinity.' };
       const note = state.notes[id];
       return note ? { state: 'stopped', text: note.text } : { state: 'none' };
+    },
+    /**
+     * Abandons a half-done booking: closes Eyefinity's open Add Appointment dialog without saving and forgets how far the
+     * run got. Never cancels the patient's request, and never discards a visit that was saved in Eyefinity.
+     */
+    async stop(id: string): Promise<void> {
+      await load();
+      if (pumping || state.busy) throw new Error('ChartFill is busy with a task. Wait for it to finish, then press Stop this booking again.');
+      pumping = true; // nothing else starts while this runs
+      try {
+        await save({ queue: state.queue.filter((x) => x !== id), busy: { id, step: 'Stopping…' } });
+        if (watch?.id === id) stopWatching();
+        try {
+          const r = (await listPendingRequests(deps)).find((x) => x.id === id);
+          if (!r) {
+            await setStage(id, null);
+            return await setNote(id, null);
+          }
+          const stage = await stageOf(id);
+          const tabId = await eyefinityTabId();
+          const closed = (await browser.tabs.sendMessage(tabId, { type: 'CLOSE_APPT_DIALOG' })) as CloseApptDialogResponse | undefined;
+          if (!closed) return await setNote(id, { kind: 'error', text: 'Reload the Eyefinity page (F5), then try again.' });
+          if (!closed.ok) return await setNote(id, { kind: 'error', text: closed.error });
+          const saved = findSavedAppointment(await readDay(r, tabId), r, stage?.before);
+          if (saved.ok) {
+            await setStage(id, { before: stage?.before ?? [], step: 'filled', at: Date.now() });
+            return await setNote(id, { kind: 'info', text: "This visit is saved in Eyefinity, so it was not stopped. Press Confirm it's saved." });
+          }
+          if (saved.reason === 'ambiguous') {
+            return await setNote(id, {
+              kind: 'error',
+              text: `Two new visits for ${r.patient.firstName} ${r.patient.lastName} on ${dayLabel(r.appointment.date)}. Delete the duplicate in Eyefinity, then try again.`,
+            });
+          }
+          await setStage(id, null);
+          const reports = { ...state.reports };
+          delete reports[id];
+          await save({ reports });
+          await setNote(id, { kind: 'info', text: 'Stopped. Nothing was saved in Eyefinity. Start it again when ready.' });
+        } catch (err) {
+          await setNote(id, { kind: 'error', text: friendly(err) });
+        }
+      } finally {
+        await save({ busy: null });
+        pumping = false;
+        void pump();
+      }
     },
     /** After a restart of the background: carry on with what was waiting. */
     resume: () => void pump(),

@@ -33,6 +33,7 @@ import {
   type LinkStatusResponse,
   type UnlinkSessionResponse,
   isRunEhrTaskRequest,
+  isStopEhrTaskRequest,
   isEhrTaskStatusRequest,
   isOpenEyefinityRequest,
   isEyefinityLoginRequest,
@@ -192,6 +193,18 @@ export default defineBackground(() => {
     })().catch(() => undefined); // the desk can still open the calendar by hand
   });
 
+  // Installed or updated: Chrome leaves open web-app pages with the old bridge, which can no longer reach the extension.
+  // Put a fresh copy into each, so the desk does not have to refresh (the old copy goes silent, see webapp-bridge.content.ts).
+  browser.runtime.onInstalled.addListener(() => {
+    void (async () => {
+      const bridge = browser.runtime.getManifest().content_scripts?.find((c) => c.matches?.includes('https://scheduler.drpriya.com/*'));
+      if (!bridge?.matches) return;
+      for (const tab of await browser.tabs.query({ url: bridge.matches })) {
+        if (tab.id) await browser.scripting.executeScript({ target: { tabId: tab.id }, files: ['/content-scripts/webapp-bridge.js'] }).catch(() => undefined);
+      }
+    })().catch(() => undefined);
+  });
+
   runner.resume(); // the background restarted: carry on with anything left waiting
 
   browser.runtime.onMessage.addListener((message, _sender, sendResponse) => {
@@ -304,6 +317,12 @@ export default defineBackground(() => {
     if (isRunEhrTaskRequest(message)) {
       // From the side panel's buttons and shortcut.
       runner.enqueue(message.id, { refill: message.refill }).then(() => sendResponse({ ok: true }), (error) => sendResponse({ ok: false, error: errorMessage(error) }));
+      return true;
+    }
+
+    if (isStopEhrTaskRequest(message)) {
+      // From the side panel's Stop this booking button.
+      runner.stop(message.id).then(() => sendResponse({ ok: true }), (error) => sendResponse({ ok: false, error: errorMessage(error) }));
       return true;
     }
 

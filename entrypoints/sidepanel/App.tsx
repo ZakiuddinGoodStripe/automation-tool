@@ -22,11 +22,12 @@ function App() {
   const [settings, setSettings] = useState<Settings>(DEFAULT_SETTINGS);
   const conn = useConnection(settings);
   // The background syncs the calendar; the panel only shows how the last one went.
-  const [sync, setSync] = useState<RunState['lastSync']>(null);
+  const [sync, setSync] = useState<Pick<RunState, 'lastSync' | 'syncWait'>>({ lastSync: null, syncWait: null });
   useEffect(() => {
-    void readRunState().then((r) => setSync(r.lastSync));
+    const pick = (r: RunState) => ({ lastSync: r.lastSync, syncWait: r.syncWait });
+    void readRunState().then((r) => setSync(pick(r)));
     const onChange = (changes: Record<string, { newValue?: unknown }>, area: string) => {
-      if (area === 'session' && changes[RUN_STATE_KEY]) setSync(({ ...EMPTY_RUN_STATE, ...(changes[RUN_STATE_KEY].newValue as RunState | undefined) }).lastSync);
+      if (area === 'session' && changes[RUN_STATE_KEY]) setSync(pick({ ...EMPTY_RUN_STATE, ...(changes[RUN_STATE_KEY].newValue as RunState | undefined) }));
     };
     browser.storage.onChanged.addListener(onChange);
     return () => browser.storage.onChanged.removeListener(onChange);
@@ -81,7 +82,7 @@ function App() {
 const clock = (at: number) => new Date(at).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
 
 /** One line under the name: all is well, or the first thing missing and the button that fixes it. */
-function ConnectionLine({ conn, sync, onSettings }: { conn: Connection; sync: RunState['lastSync']; onSettings: () => void }) {
+function ConnectionLine({ conn, sync: { lastSync: sync, syncWait }, onSettings }: { conn: Connection; sync: Pick<RunState, 'lastSync' | 'syncWait'>; onSettings: () => void }) {
   const problem: { text: string; fix?: string; act?: () => void } | null = !conn.server
     ? { text: 'No server set', fix: 'Set up', act: onSettings }
     : !conn.signedIn
@@ -105,7 +106,7 @@ function ConnectionLine({ conn, sync, onSettings }: { conn: Connection; sync: Ru
       {/* When the calendar last reached the server, and if not, why: shown even while another problem is. */}
       {sync?.ok && <span className="sync">Calendar synced {clock(sync.at)}</span>}
       {sync && !sync.ok && <span className="state warn"><Icon name="alert" size={15} />Calendar not synced · {clock(sync.at)}{sync.text ? `. ${sync.text}` : ''}</span>}
-      {!sync && !problem && <span className="sync">Calendar not synced yet</span>}
+      {!sync && !problem && <span className="sync">Calendar not synced yet{syncWait ? ` · ${syncWait}` : ''}</span>}
     </p>
   );
 }

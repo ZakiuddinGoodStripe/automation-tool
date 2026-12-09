@@ -25,6 +25,8 @@ import {
   isSetConfirmationRequest,
   isPressSaveRequest,
   isOpenVisitRequest,
+  isCloseApptDialogRequest,
+  type CloseApptDialogResponse,
   type SetConfirmationResponse,
   type PressSaveResponse,
   type ApplyFillResponse,
@@ -75,6 +77,12 @@ export default defineContentScript({
 
     // #addApptModal is position:fixed, so offsetParent cannot tell whether something in it shows.
     const shown = (el: HTMLElement) => el.getClientRects().length > 0 && getComputedStyle(el).visibility !== 'hidden';
+    /** Is the Add New Patient form showing? Is the Add Appointment dialog showing? */
+    const patientShown = () => [...document.querySelectorAll<HTMLElement>('input[id^="ui-id-"][id$="_primaryPhone"]')].some(shown);
+    const apptShown = () => {
+      const modal = document.querySelector<HTMLElement>('#addApptModal');
+      return !!modal && modal.classList.contains('show') && getComputedStyle(modal).display !== 'none';
+    };
     /** A radio's label: <label for>, a wrapping <label>, else the text right after it. */
     const radioLabel = (r: HTMLInputElement) => {
       const text = (n: Node | null | undefined) => (n?.textContent ?? '').replace(/\s+/g, ' ').trim();
@@ -307,11 +315,6 @@ export default defineContentScript({
           if (buttons.length !== 1 || (buttons[0] as HTMLButtonElement).disabled) {
             return sendResponse({ ok: false, pressed: false, error: 'Could not find a single Save button in Eyefinity. Check the form and click Save yourself.' } satisfies PressSaveResponse);
           }
-          const patientShown = () => [...document.querySelectorAll<HTMLElement>('input[id^="ui-id-"][id$="_primaryPhone"]')].some(shown);
-          const apptShown = () => {
-            const modal = document.querySelector<HTMLElement>('#addApptModal');
-            return !!modal && modal.classList.contains('show') && getComputedStyle(modal).display !== 'none';
-          };
           const stillOpen = message.form === 'patient' ? patientShown : apptShown;
           buttons[0]!.click();
           // Eyefinity may stop on its "Appointment Validation" dialog (a visit with no insurance yet). That one warning, and
@@ -366,6 +369,39 @@ export default defineContentScript({
             pressed: true,
             error: `Save was pressed but the form is still open${why ? `: ${why}` : ''}. Fix it in Eyefinity and click Save yourself.`,
           } satisfies PressSaveResponse);
+        })();
+        return true;
+      }
+
+      // Closes the Add Appointment dialog without saving, by pressing its own Cancel once. Several possible buttons are
+      // never guessed between; a dialog that stays open (a "discard changes?" prompt) is left for a person.
+      if (isCloseApptDialogRequest(message)) {
+        void (async () => {
+          if (patientShown()) {
+            return sendResponse({ ok: false, error: 'The Add New Patient form is open in Eyefinity. Close it yourself, then press Stop this booking again.' } satisfies CloseApptDialogResponse);
+          }
+          if (!apptShown()) return sendResponse({ ok: true, wasOpen: false } satisfies CloseApptDialogResponse);
+          const textOf = (b: HTMLElement) => ((b as HTMLInputElement).value || b.textContent || '').replace(/\s+/g, ' ').trim();
+          const inModal = (selector: string) => [...document.querySelectorAll<HTMLElement>(selector)].filter(shown);
+          const buttons = inModal('#addApptModal button, #addApptModal input[type="button"], #addApptModal input[type="submit"], #addApptModal a.btn').filter((b) => !/save|schedule/i.test(textOf(b)));
+          const cancels = buttons.filter((b) => textOf(b).toLowerCase() === 'cancel');
+          const closers = inModal('#addApptModal [data-dismiss="modal"], #addApptModal [data-bs-dismiss="modal"], #addApptModal [aria-label="Close"]');
+          const target = cancels.length === 1 ? cancels[0] : cancels.length === 0 && closers.length === 1 ? closers[0] : undefined;
+          if (!target) {
+            return sendResponse({ ok: false, error: "Could not find Eyefinity's Cancel on the Add Appointment dialog. Close it yourself without saving, then press Stop this booking again." } satisfies CloseApptDialogResponse);
+          }
+          target.click();
+          const end = Date.now() + 5000;
+          let closedSince = 0;
+          while (Date.now() < end) {
+            await new Promise((r) => setTimeout(r, 200));
+            if (apptShown()) closedSince = 0;
+            else {
+              closedSince ||= Date.now();
+              if (Date.now() - closedSince >= 500) return sendResponse({ ok: true, wasOpen: true } satisfies CloseApptDialogResponse);
+            }
+          }
+          sendResponse({ ok: false, error: 'The Add Appointment dialog did not close. Close it yourself without saving, then press Stop this booking again.' } satisfies CloseApptDialogResponse);
         })();
         return true;
       }

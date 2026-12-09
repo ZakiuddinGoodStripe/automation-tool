@@ -9,7 +9,7 @@ vi.mock('../api/pendingRequests', () => ({
 }));
 
 import { createRunner } from './runner';
-import { RUN_STATE_KEY, SYNC_JOB, type RunState } from './runState';
+import { RUN_STATE_KEY, STAGES_KEY, SYNC_JOB, type RunState } from './runState';
 import type { SendDeps } from '../api/sendAppointments';
 import type { SyncOutcome } from './calendarSync';
 
@@ -128,6 +128,92 @@ describe('runner sync job', () => {
     await runner.enqueueSync();
     await settle();
     expect(await runner.status(SYNC_JOB)).toEqual({ state: 'none' });
+    release();
+    await settle();
+  });
+});
+
+describe('runner stop', () => {
+  let session: Record<string, unknown>;
+  let local: Record<string, unknown>;
+  let sent: string[];
+  let closeReply: unknown;
+  let dayVisits: unknown[];
+
+  const request = {
+    id: 'r1',
+    status: 'approved',
+    patient: { firstName: 'Ann', lastName: 'Lee' },
+    appointment: { type: 'Exam', provider: 'Dr P', date: '2026-12-10', startTime: '09:00', endTime: '09:30' },
+  };
+  const visit = { appointmentId: 'v9', patientId: null, firstName: 'Ann', lastName: 'Lee', date: '2026-12-10', startTime: '09:00', status: [] };
+  const stage = { before: [], step: 'opened', at: Date.now() };
+  const stored = () => session[RUN_STATE_KEY] as RunState;
+  const make = () => createRunner({} as SendDeps, async () => ({ kind: 'sent' }));
+
+  beforeEach(() => {
+    session = {};
+    local = { [STAGES_KEY]: { r1: stage } };
+    sent = [];
+    closeReply = { ok: true, wasOpen: true };
+    dayVisits = [];
+    listPending.mockReset();
+    listPending.mockResolvedValue([request]);
+    vi.stubGlobal('browser', {
+      storage: {
+        session: {
+          get: async (k: string) => ({ [k]: session[k] }),
+          set: async (items: Record<string, unknown>) => void Object.assign(session, items),
+        },
+        local: {
+          get: async (k: string) => ({ [k]: local[k] }),
+          set: async (items: Record<string, unknown>) => void Object.assign(local, items),
+        },
+      },
+      tabs: {
+        query: async () => [{ id: 1, url: 'https://pm.eyefinity.com/cal', active: true }],
+        sendMessage: async (_id: number, m: { type: string }) => {
+          sent.push(m.type);
+          return m.type === 'CLOSE_APPT_DIALOG' ? closeReply : { ok: true, appointments: dayVisits, areas: null };
+        },
+      },
+    });
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  const stages = () => local[STAGES_KEY] as Record<string, unknown>;
+
+  it('clears the stage when nothing was saved in Eyefinity', async () => {
+    await make().stop('r1');
+    expect(sent).toEqual(['CLOSE_APPT_DIALOG', 'READ_DAY']);
+    expect(stages().r1).toBeUndefined();
+    expect(stored().notes.r1).toMatchObject({ kind: 'info', text: expect.stringContaining('Stopped') });
+    expect(stored().busy).toBeNull();
+  });
+
+  it('keeps a saved visit as filled and does not clear it', async () => {
+    dayVisits = [visit];
+    await make().stop('r1');
+    expect(stages().r1).toMatchObject({ step: 'filled' });
+    expect(stored().notes.r1).toMatchObject({ kind: 'info', text: expect.stringContaining('was not stopped') });
+  });
+
+  it('leaves the stage alone when the dialog will not close', async () => {
+    closeReply = { ok: false, error: 'Could not find Eyefinity\'s Cancel.' };
+    await make().stop('r1');
+    expect(sent).toEqual(['CLOSE_APPT_DIALOG']);
+    expect(stages().r1).toEqual(stage);
+    expect(stored().notes.r1).toEqual({ kind: 'error', text: 'Could not find Eyefinity\'s Cancel.' });
+  });
+
+  it('refuses while a task is running', async () => {
+    const runner = make();
+    let release!: () => void;
+    listPending.mockImplementationOnce(() => new Promise((r) => (release = () => r([]))));
+    await runner.enqueue('other');
+    await settle();
+    await expect(runner.stop('r1')).rejects.toThrow(/busy/);
+    expect(stages().r1).toEqual(stage);
     release();
     await settle();
   });

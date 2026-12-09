@@ -29,6 +29,10 @@ export default defineContentScript({
   matches: ['https://scheduler.drpriya.com/*', 'http://localhost/*', 'http://127.0.0.1/*'],
   main() {
     if (!isAllowedWebappOrigin(window.location.origin, import.meta.env.DEV)) return;
+    // Only the newest copy in the page answers: after an update the background injects a fresh copy into open pages
+    // (background.ts), and the old one, cut off from the extension, then stays silent.
+    const me = crypto.randomUUID();
+    document.documentElement.dataset.chartfillBridge = me;
     browser.runtime.sendMessage({ type: 'WEBAPP_TAB' }).catch(() => undefined); // lets the panel's Connect find this tab
     // After ChartFill is reloaded or updated, this copy stays in the open page but can no longer reach the extension.
     const noAnswer = () => (browser.runtime?.id ? 'The extension did not answer.' : 'ChartFill was updated. Refresh this page (F5).');
@@ -37,6 +41,7 @@ export default defineContentScript({
     window.addEventListener('message', (event) => {
       // Only this page itself, never a frame inside it.
       if (event.source !== window || event.origin !== window.location.origin) return;
+      if (document.documentElement.dataset.chartfillBridge !== me) return; // a newer copy answers instead
       const data = event.data as { source?: unknown; type?: unknown; id?: unknown; query?: unknown; token?: unknown } | null;
       if (!data || data.source !== FROM_PAGE || typeof data.id !== 'string') return;
 

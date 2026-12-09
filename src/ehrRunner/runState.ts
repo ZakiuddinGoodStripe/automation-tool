@@ -17,9 +17,11 @@ export type RunState = {
   watching: { id: string; tabId: number; until: number } | null;
   /** The last automatic calendar sync that sent or failed (a skipped turn leaves it as it was). */
   lastSync: { at: number; ok: boolean; text?: string } | null;
+  /** Why the last sync turn was skipped (a booking in progress, Eyefinity not open…); null once a turn sends or fails. */
+  syncWait: string | null;
 };
 export const RUN_STATE_KEY = 'chartfill.runState';
-export const EMPTY_RUN_STATE: RunState = { queue: [], busy: null, notes: {}, reports: {}, watching: null, lastSync: null };
+export const EMPTY_RUN_STATE: RunState = { queue: [], busy: null, notes: {}, reports: {}, watching: null, lastSync: null, syncWait: null };
 
 /** The queue's id for the automatic calendar sync. Not a request: it never shows as a task. */
 export const SYNC_JOB = 'calendar-sync';

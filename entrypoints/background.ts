@@ -6,6 +6,7 @@ import { createRunner, findEyefinityTab } from '../src/ehrRunner/runner';
 import { runCalendarSync } from '../src/ehrRunner/calendarSync';
 import { STAGES_KEY } from '../src/ehrRunner/runState';
 import { EMPTY_CONNECTION, keepConnected, type ConnectionState } from '../src/login/keepConnected';
+import { CALENDAR_AFTER_SIGN_IN_MS, calendarAfterSignIn } from '../src/login/calendarAfterSignIn';
 import { isAllowedWebappOrigin } from '../src/webappOrigin';
 import { acceptWebappTab, addWebappTab, connectViaWebapp, WEBAPP_TABS_KEY, type ConnectWebappDeps } from '../src/login/connectWebapp';
 import { linkSession, linkStatus, unlinkSession, type LinkDeps } from '../src/login/linkSession';
@@ -57,6 +58,9 @@ const EYEFINITY_CALENDAR_URL = 'https://pm.eyefinity.com/Appointments/Calendar';
 const LOGIN_ARMED_KEY = 'chartfill.loginArmedUntil';
 const LOGIN_WINDOW_MS = 2 * 60_000;
 const armLogin = () => browser.storage.session.set({ [LOGIN_ARMED_KEY]: Date.now() + LOGIN_WINDOW_MS });
+
+// Set as the login is handed to the sign-in page: the first Eyefinity page after it goes to the calendar (calendarAfterSignIn.ts).
+const CALENDAR_AFTER_SIGN_IN_KEY = 'chartfill.calendarAfterSignInUntil';
 
 const openEyefinityWindow = (focused: boolean) =>
   browser.windows.create({ url: EYEFINITY_CALENDAR_URL, type: 'popup', width: 1280, height: 860, focused });
@@ -176,6 +180,18 @@ export default defineBackground(() => {
     void readWebappTabs().then((ids) => (ids.includes(tabId) ? connectDeps.writeIds(ids.filter((x) => x !== tabId)) : undefined));
   });
 
+  // Just signed in by the extension: land on Appointments > Calendar, not Eyefinity's home page.
+  browser.tabs.onUpdated.addListener((tabId, change, tab) => {
+    if (change.status !== 'complete') return;
+    void (async () => {
+      const until = (await browser.storage.session.get(CALENDAR_AFTER_SIGN_IN_KEY))[CALENDAR_AFTER_SIGN_IN_KEY] as number | undefined;
+      const step = calendarAfterSignIn(tab.url, until, Date.now());
+      if (step === 'wait') return;
+      await browser.storage.session.remove(CALENDAR_AFTER_SIGN_IN_KEY);
+      if (step === 'go') await browser.tabs.update(tabId, { url: EYEFINITY_CALENDAR_URL });
+    })().catch(() => undefined); // the desk can still open the calendar by hand
+  });
+
   runner.resume(); // the background restarted: carry on with anything left waiting
 
   browser.runtime.onMessage.addListener((message, _sender, sendResponse) => {
@@ -271,7 +287,9 @@ export default defineBackground(() => {
           const armed = (await browser.storage.session.get(LOGIN_ARMED_KEY))[LOGIN_ARMED_KEY];
           await browser.storage.session.remove(LOGIN_ARMED_KEY); // one attempt per press
           if (typeof armed !== 'number' || armed < Date.now()) return { ok: false, error: 'Press Sync Eyefinity in the web app to sign in.' };
-          return { ok: true, login: await fetchEyefinityLogin(sendDeps) };
+          const login = await fetchEyefinityLogin(sendDeps);
+          await browser.storage.session.set({ [CALENDAR_AFTER_SIGN_IN_KEY]: Date.now() + CALENDAR_AFTER_SIGN_IN_MS });
+          return { ok: true, login };
         } catch (error) {
           return { ok: false, error: errorMessage(error) };
         }

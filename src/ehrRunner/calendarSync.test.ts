@@ -17,6 +17,7 @@ function make(over: Partial<CalendarSyncDeps> = {}) {
     readAppointments,
     send,
     now: () => NOW,
+    waitTabLoaded: async () => undefined,
     ...over,
   };
   return { deps, send, readAppointments };
@@ -75,5 +76,35 @@ describe('runCalendarSync', () => {
     expect(await runCalendarSync(other.deps, false)).toEqual({ kind: 'failed', text: 'Boom' });
     expect(notCal.send).not.toHaveBeenCalled();
     expect(other.send).not.toHaveBeenCalled();
+  });
+});
+
+describe('runCalendarSync when the Eyefinity page is reloading', () => {
+  const gone = () => new Error('Could not establish connection. Receiving end does not exist.');
+
+  it('waits for the page and reads again', async () => {
+    const ok = { ok: true as const, appointments: [appt], incompleteWeeks: [] as string[] };
+    const readAppointments = vi.fn().mockRejectedValueOnce(gone()).mockResolvedValueOnce(ok);
+    const waitTabLoaded = vi.fn(async () => undefined);
+    const { deps, send } = make({ readAppointments, waitTabLoaded });
+    expect(await runCalendarSync(deps, false)).toEqual({ kind: 'sent' });
+    expect(waitTabLoaded).toHaveBeenCalledWith(7);
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+
+  it('says so in plain words when the page still does not answer', async () => {
+    const readAppointments = vi.fn().mockRejectedValue(new Error('A listener indicated an asynchronous response by returning true, but the message channel closed before a response was received'));
+    const { deps, send } = make({ readAppointments });
+    const out = await runCalendarSync(deps, false);
+    expect(out).toEqual({ kind: 'failed', text: expect.stringMatching(/not answering\. Reload it \(F5\)/) });
+    expect(readAppointments).toHaveBeenCalledTimes(2);
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it('does not retry other errors', async () => {
+    const readAppointments = vi.fn().mockRejectedValue(new Error('boom'));
+    const { deps } = make({ readAppointments });
+    await expect(runCalendarSync(deps, false)).rejects.toThrow('boom');
+    expect(readAppointments).toHaveBeenCalledTimes(1);
   });
 });

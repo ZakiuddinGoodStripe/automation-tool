@@ -18,7 +18,13 @@ export interface CalendarSyncDeps {
   readAppointments(tabId: number, from: string, to: string): Promise<FetchAppointmentsResponse | undefined>;
   send(payload: AppointmentExport): Promise<unknown>;
   now(): Date;
+  /** Resolves once the tab has finished loading (or after a time limit), so a page in the middle of a reload can answer. */
+  waitTabLoaded(tabId: number): Promise<void>;
 }
+
+/** Chrome's errors for a page that went away or was still loading when it was asked (it reloaded or moved on). */
+const pageGone = (err: unknown) => /Receiving end does not exist|message channel closed|Could not establish connection/i.test(err instanceof Error ? err.message : String(err));
+
 
 /**
  * Reads today and the next six days from the open Eyefinity calendar and sends them to the server (which updates a visit
@@ -38,7 +44,20 @@ export async function runCalendarSync(deps: CalendarSyncDeps, watching: boolean)
   if (!tab) return skip('Eyefinity is not open.');
   const from = clinicDayKey(now);
   const to = new Date(Date.parse(`${from}T00:00:00Z`) + DAYS_AHEAD * 86_400_000).toISOString().slice(0, 10);
-  const read = await deps.readAppointments(tab.id, from, to);
+  // The Eyefinity page may be reloading (signed in again, F5, another page): wait for it, and ask once more.
+  let read: FetchAppointmentsResponse | undefined;
+  try {
+    read = await deps.readAppointments(tab.id, from, to);
+  } catch (err) {
+    if (!pageGone(err)) throw err;
+    await deps.waitTabLoaded(tab.id);
+    try {
+      read = await deps.readAppointments(tab.id, from, to);
+    } catch (again) {
+      if (!pageGone(again)) throw again;
+      return { kind: 'failed', text: 'The Eyefinity page is not answering. Reload it (F5); the calendar syncs again within 5 minutes.' };
+    }
+  }
   if (!read) return { kind: 'failed', text: 'Could not read the calendar. Reload Eyefinity (F5).' };
   if (!read.ok) return /calendar is not loaded/i.test(read.error) ? skip('The calendar is not open.') : { kind: 'failed', text: read.error };
   // A partial read would look like cancellations to the server, so it is not sent.

@@ -115,6 +115,11 @@ const runner = createRunner(sendDeps, (watching) =>
         (await browser.tabs.sendMessage(tabId, { type: 'FETCH_APPOINTMENTS', from, to })) as FetchAppointmentsResponse | undefined,
       send: (payload) => sendAppointments(payload, sendDeps),
       now: () => new Date(),
+      waitTabLoaded: async (tabId) => {
+        const end = Date.now() + 20_000;
+        while (Date.now() < end && (await browser.tabs.get(tabId).catch(() => null))?.status !== 'complete') await new Promise((r) => setTimeout(r, 500));
+        await new Promise((r) => setTimeout(r, 1500)); // the page's own scripts start just after it loads
+      },
     },
     watching,
   ),

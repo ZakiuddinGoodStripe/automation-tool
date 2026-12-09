@@ -13,7 +13,7 @@ import type {
   SetConfirmationResponse,
   VerifyEhrPatientResponse,
 } from '../messages';
-import { SendAppointmentsError, type SendDeps } from '../api/sendAppointments';
+import { ClaimRefusedError, type SendDeps } from '../api/sendAppointments';
 import { listPendingRequests, markEhrConfirmation, markRequestCancelled, markRequestScheduled } from '../api/pendingRequests';
 import { claimRequest, clientId } from '../api/claimRequest';
 import { exactRow } from '../patientSearch/pickRow';
@@ -244,7 +244,18 @@ export function createRunner(deps: SendDeps, runSync: (watching: boolean) => Pro
   function watchPatientSave(id: string, tabId: number, until = Date.now() + 10 * 60_000) {
     stopWatching();
     let renewedAt = Date.now();
+    let ticking = false; // a renewal can take 30 s: never run two ticks at once
     const timer = setInterval(async () => {
+      if (ticking) return;
+      ticking = true;
+      try {
+        await tick();
+      } finally {
+        ticking = false;
+      }
+    }, 1500);
+    const current = () => watch?.timer === timer;
+    async function tick() {
       if (Date.now() > until) {
         stopWatching();
         return void pump();
@@ -255,13 +266,15 @@ export function createRunner(deps: SendDeps, runSync: (watching: boolean) => Pro
         try {
           await claimRequest(id, await clientId(), deps);
         } catch (err) {
-          if (err instanceof SendAppointmentsError) {
+          if (!current()) return;
+          if (err instanceof ClaimRefusedError) {
             stopWatching();
             await setNote(id, { kind: 'error', text: err.message });
             return void pump(); // the rest of the queue was waiting on this watch
           }
-          // A network failure: the lease still has minutes left, and the next minute tries again.
+          // Anything but a refusal (network, timeout, sign-in): the lease still has minutes left, and the next minute tries again.
         }
+        if (!current()) return;
       }
       try {
         const captured = (await browser.tabs.sendMessage(tabId, { type: 'CAPTURE_SCHEMA' })) as CaptureSchemaResponse;
@@ -269,9 +282,10 @@ export function createRunner(deps: SendDeps, runSync: (watching: boolean) => Pro
       } catch {
         return; // the page is reloading: wait
       }
+      if (!current()) return;
       stopWatching();
       enqueueFront(id, { afterPatient: true });
-    }, 1500);
+    }
     watch = { id, timer };
     void save({ watching: { id, tabId, until } });
   }

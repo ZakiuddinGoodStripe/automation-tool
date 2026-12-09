@@ -13,6 +13,8 @@ export interface FetchDeps {
 
 /** Carries a message that is safe and useful to show the operator. Never contains request or response data. */
 export class SendAppointmentsError extends Error {}
+/** The service answered a claim with 404 or 409: this computer may not book the request. Not a network or sign-in problem. */
+export class ClaimRefusedError extends SendAppointmentsError {}
 
 export interface SendAppointmentsResult {
   /** HTTP status of the last call. */

@@ -12,7 +12,7 @@ vi.mock('../api/claimRequest', () => ({ claimRequest: vi.fn(), clientId: async (
 
 import { markRequestScheduled } from '../api/pendingRequests';
 import { claimRequest } from '../api/claimRequest';
-import { SendAppointmentsError } from '../api/sendAppointments';
+import { ClaimRefusedError, SendAppointmentsError } from '../api/sendAppointments';
 import { createRunner } from './runner';
 import { RUN_LOG_KEY, RUN_STATE_KEY, STAGES_KEY, SYNC_JOB, type RunState } from './runState';
 import type { SendDeps } from '../api/sendAppointments';
@@ -498,7 +498,7 @@ describe('runner new patient, the watch keeps the claim', () => {
 
   it('stops the watch when a renewal is refused', async () => {
     await intoTheWatch();
-    vi.mocked(claimRequest).mockRejectedValue(new SendAppointmentsError('Another computer is booking this one.'));
+    vi.mocked(claimRequest).mockRejectedValue(new ClaimRefusedError('Another computer is booking this one.'));
     await vi.advanceTimersByTimeAsync(61_000);
     expect(stored().watching).toBeNull();
     expect(stored().notes.r1).toMatchObject({ kind: 'error', text: 'Another computer is booking this one.' });
@@ -511,15 +511,28 @@ describe('runner new patient, the watch keeps the claim', () => {
     await runner.enqueue('r2'); // waits: the watch holds the queue
     await vi.advanceTimersByTimeAsync(1_000);
     expect(listPending).toHaveBeenCalledTimes(1);
-    vi.mocked(claimRequest).mockRejectedValue(new SendAppointmentsError('Another computer is booking this one.'));
+    vi.mocked(claimRequest).mockRejectedValue(new ClaimRefusedError('Another computer is booking this one.'));
     await vi.advanceTimersByTimeAsync(61_000);
     expect(listPending).toHaveBeenCalledTimes(2);
   });
 
   it('ignores a network failure on renewal and tries again', async () => {
     await intoTheWatch();
-    vi.mocked(claimRequest).mockRejectedValueOnce(new TypeError('offline'));
+    // What call() really throws for a network failure or timeout.
+    vi.mocked(claimRequest).mockRejectedValueOnce(new SendAppointmentsError('Could not reach the appointments service at x.'));
     await vi.advanceTimersByTimeAsync(61_000);
     expect(stored().watching).not.toBeNull();
+  });
+
+  it('queues the request once when a slow renewal overlaps the form closing', async () => {
+    await intoTheWatch();
+    let release!: () => void;
+    vi.mocked(claimRequest).mockImplementationOnce(() => new Promise<void>((res) => (release = res)));
+    await vi.advanceTimersByTimeAsync(60_000); // the renewal starts and hangs
+    (browser.tabs as { sendMessage: unknown }).sendMessage = async () => ({ ok: true, request: { formType: 'other' } });
+    await vi.advanceTimersByTimeAsync(5_000); // form closed while the renewal waits
+    release();
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(listPending).toHaveBeenCalledTimes(2); // one run after the patient form, not two
   });
 });

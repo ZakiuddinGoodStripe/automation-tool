@@ -257,7 +257,8 @@ export function createRunner(deps: SendDeps, runSync: (watching: boolean) => Pro
         } catch (err) {
           if (err instanceof SendAppointmentsError) {
             stopWatching();
-            return void setNote(id, { kind: 'error', text: err.message });
+            await setNote(id, { kind: 'error', text: err.message });
+            return void pump(); // the rest of the queue was waiting on this watch
           }
           // A network failure: the lease still has minutes left, and the next minute tries again.
         }

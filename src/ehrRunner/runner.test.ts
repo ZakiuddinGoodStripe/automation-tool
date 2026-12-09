@@ -505,6 +505,17 @@ describe('runner new patient, the watch keeps the claim', () => {
     expect(listPending).toHaveBeenCalledTimes(1); // not queued again
   });
 
+  it('starts the next queued booking when a renewal is refused', async () => {
+    listPending.mockResolvedValue([request, { ...request, id: 'r2' }]);
+    const runner = await intoTheWatch();
+    await runner.enqueue('r2'); // waits: the watch holds the queue
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(listPending).toHaveBeenCalledTimes(1);
+    vi.mocked(claimRequest).mockRejectedValue(new SendAppointmentsError('Another computer is booking this one.'));
+    await vi.advanceTimersByTimeAsync(61_000);
+    expect(listPending).toHaveBeenCalledTimes(2);
+  });
+
   it('ignores a network failure on renewal and tries again', async () => {
     await intoTheWatch();
     vi.mocked(claimRequest).mockRejectedValueOnce(new TypeError('offline'));

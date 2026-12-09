@@ -10,6 +10,7 @@ import {
 } from '../src/appointments/appointments';
 import { dayShading, highlightStart, providerProblem, slotStart, type DayArea } from '../src/calendar/openSlot';
 import { toEhrTime } from '../src/appointments/pendingRequests';
+import { createPageLock } from '../src/appointments/pageLock';
 import { buildSearchBody, searchEhrPatients, toRows, verifyEhrPatient, type PatientQuery, type PatientRow } from '../src/patientSearch/patientSearch';
 
 /** The page's own patient panel calls this with its anti-forgery token; so do we (GET only, nothing is changed). */
@@ -320,6 +321,9 @@ export default defineContentScript({
       await sleep(600); // the dialog loads the visit's details just after it shows
     }
 
+    // The runner's operations and the web app's reads share one page and one calendar view: one at a time.
+    const pageLock = createPageLock();
+
     type EhrOp = {
       requestId: string;
       op: 'status' | 'search' | 'verify' | 'openSlot' | 'openVisit' | 'readDay' | 'checkPage';
@@ -342,13 +346,16 @@ export default defineContentScript({
         } else if (parsed.op === 'verify' && parsed.patient) {
           replySearch({ requestId, ok: true, ...(await verifyEhrPatient(parsed.patient, { findRows })) });
         } else if (parsed.op === 'openSlot' && parsed.slot) {
-          await openSlot(parsed.slot);
+          const slot = parsed.slot;
+          await pageLock(() => openSlot(slot));
           replySearch({ requestId, ok: true });
         } else if (parsed.op === 'openVisit' && parsed.appointmentId) {
-          await openVisit(parsed.appointmentId);
+          const visitId = parsed.appointmentId;
+          await pageLock(() => openVisit(visitId));
           replySearch({ requestId, ok: true });
         } else if (parsed.op === 'readDay' && parsed.day) {
-          replySearch({ requestId, ok: true, ...(await readDay(parsed.day.date, parsed.day.provider, parsed.day.switchProvider, parsed.day.whileDialogOpen)) });
+          const d = parsed.day;
+          replySearch({ requestId, ok: true, ...(await pageLock(() => readDay(d.date, d.provider, d.switchProvider, d.whileDialogOpen))) });
         } else if (parsed.op === 'checkPage') {
           replySearch({ requestId, ok: true, problems: checkPage() });
         } else if (parsed.op === 'search' && parsed.query) {
@@ -380,9 +387,12 @@ export default defineContentScript({
           sleep,
           now: () => Date.now(),
         };
-        const shown = readResource();
-        const read = await collectAppointments(scheduler, from, to, deps);
-        const result = { ...read, appointments: withProvider(read.appointments, shown) };
+        // Moves the calendar to other weeks and back, so it must not overlap a slot or visit being opened.
+        const result = await pageLock(async () => {
+          const shown = readResource();
+          const read = await collectAppointments(scheduler, from, to, deps);
+          return { ...read, appointments: withProvider(read.appointments, shown) };
+        });
         // Read-only: asks for each patient's record the same way the page's own patient panel does.
         const lookupFailures = await attachPatientDetails(result.appointments, fetchPatientDetails);
         reply({ requestId, ok: true, ...result, lookupFailures });

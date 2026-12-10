@@ -356,6 +356,117 @@ describe('runner save, the calendar decides', () => {
   });
 });
 
+describe('runner save, edge cases', () => {
+  let session: Record<string, unknown>;
+  let local: Record<string, unknown>;
+  let sent: string[];
+
+  const request = {
+    id: 'r1',
+    status: 'approved',
+    patient: { firstName: 'Ann', lastName: 'Lee' },
+    appointment: { type: 'Exam', provider: 'Dr P', date: '2026-12-10', startTime: '09:00', endTime: '09:30' },
+  };
+  const stored = () => session[RUN_STATE_KEY] as RunState;
+  const stillOpen = { ok: false, pressed: true, error: 'Save was pressed but the form is still open. Fix it in Eyefinity and click Save yourself.' };
+  const count = (type: string) => sent.filter((t) => t === type).length;
+  let hook: (type: string) => void;
+  let confirmationOk: boolean;
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    session = {};
+    local = {};
+    sent = [];
+    hook = () => undefined;
+    confirmationOk = true;
+    vi.mocked(markRequestScheduled).mockReset();
+    listPending.mockReset();
+    listPending.mockResolvedValue([request]);
+    vi.stubGlobal('browser', {
+      storage: {
+        session: {
+          get: async (k: string) => ({ [k]: session[k] }),
+          set: async (items: Record<string, unknown>) => void Object.assign(session, items),
+        },
+        local: {
+          // A real read takes time: the value is taken when the read starts, as storage does.
+          get: (k: string) => {
+            const v = local[k];
+            return new Promise((r) => setTimeout(() => r({ [k]: v }), 20));
+          },
+          set: async (items: Record<string, unknown>) => void Object.assign(local, items),
+        },
+      },
+      tabs: {
+        query: async () => [{ id: 1, url: 'https://pm.eyefinity.com/x', active: true }],
+        sendMessage: async (_id: number, m: { type: string }) => {
+          sent.push(m.type);
+          hook(m.type);
+          switch (m.type) {
+            case 'CAPTURE_SCHEMA': return { ok: true, request: { formType: 'newAppointmentForm', captureId: 'c' } };
+            case 'READ_APPT_SLOT': return { ok: true, open: true, resource: 'Dr P', date: '12/10/2026', time: '9:00 AM' };
+            case 'APPLY_FILL': return { ok: true, report: { results: [], noData: [], notBound: [], labels: {} } };
+            case 'SET_CONFIRMATION': return confirmationOk ? { ok: true } : { ok: false, error: 'No confirmation box.' };
+            case 'PRESS_SAVE': return stillOpen;
+            case 'READ_DAY': return { ok: true, appointments: [], areas: null };
+            case 'CLOSE_APPT_DIALOG': return { ok: true, wasOpen: true };
+          }
+          return undefined;
+        },
+      },
+    });
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  it("presses Save once: Save leaves the form open, the visit is not found, then Confirm it's saved never presses it again", async () => {
+    const runner = createRunner({} as SendDeps, async () => ({ kind: 'sent' }));
+    await runner.enqueue('r1');
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(count('PRESS_SAVE')).toBe(1);
+    expect(stored().notes.r1).toMatchObject({ kind: 'error', text: expect.stringContaining('still open') });
+    await runner.enqueue('r1'); // Confirm it's saved
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(count('PRESS_SAVE')).toBe(1);
+    expect(markRequestScheduled).not.toHaveBeenCalled();
+    expect(stored().notes.r1).toMatchObject({ kind: 'refill' });
+  });
+
+  it('presses no Save when the background restarts in the middle of a Save and the dialog is still open', async () => {
+    local[STAGES_KEY] = { r1: { before: [], step: 'filled', at: Date.now() } };
+    session[RUN_STATE_KEY] = { queue: [], busy: { id: 'r1', step: 'Saving in Eyefinity…' }, notes: {}, reports: {}, watching: null, lastSync: null, syncWait: null };
+    const runner = createRunner({} as SendDeps, async () => ({ kind: 'sent' })); // the restarted background: nothing in memory
+    runner.resume();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(listPending).toHaveBeenCalled(); // the interrupted request did run again
+    expect(count('PRESS_SAVE')).toBe(0);
+    expect(count('APPLY_FILL')).toBe(0);
+    expect(count('SET_CONFIRMATION')).toBe(0);
+    expect((local[STAGES_KEY] as Record<string, unknown>).r1).toMatchObject({ step: 'filled' });
+    expect(stored().notes.r1).toMatchObject({ kind: 'refill' });
+  });
+
+  it("keeps a stage written while another request's stage is being cleared (refill)", async () => {
+    const other = { ...request, id: 'r2' };
+    listPending.mockResolvedValue([other]);
+    local[STAGES_KEY] = { r1: { before: [], step: 'filled', at: Date.now() } };
+    confirmationOk = false; // the run ends right after it writes its filled stage
+    const runner = createRunner({} as SendDeps, async () => ({ kind: 'sent' }));
+    // While r2's filled stage is being written (its reads take 20 ms each), the desk presses Fill again on r1.
+    hook = (type) => {
+      if (type === 'APPLY_FILL') setTimeout(() => void runner.enqueue('r1', { refill: true }), 30);
+    };
+    await runner.enqueue('r2');
+    await vi.advanceTimersByTimeAsync(60_000);
+    const stages = local[STAGES_KEY] as Record<string, { step: string }>;
+    expect(stages.r2?.step).toBe('filled');
+    expect(stages.r1).toBeUndefined();
+  });
+});
+
 describe('runner new patient, the stage remembers', () => {
   let session: Record<string, unknown>;
   let local: Record<string, unknown>;

@@ -137,11 +137,17 @@ export function createRunner(deps: SendDeps, runSync: (watching: boolean) => Pro
     const cutoff = Date.now() - STAGE_DAYS * 86_400_000;
     return Object.fromEntries(Object.entries(stored ?? {}).filter(([, s]) => s.at > cutoff));
   }
-  async function setStage(id: string, stage: Stage | null) {
-    const next = await stages();
-    if (stage) next[id] = stage;
-    else delete next[id];
-    await browser.storage.local.set({ [STAGES_KEY]: next });
+  // One write at a time: each reads all the stages and writes them back, so two at once would lose one of the changes.
+  let stageWrites: Promise<unknown> = Promise.resolve();
+  function setStage(id: string, stage: Stage | null): Promise<void> {
+    const write = stageWrites.then(async () => {
+      const next = await stages();
+      if (stage) next[id] = stage;
+      else delete next[id];
+      await browser.storage.local.set({ [STAGES_KEY]: next });
+    });
+    stageWrites = write.catch(() => undefined);
+    return write;
   }
   const stageOf = async (id: string) => (await stages())[id];
 

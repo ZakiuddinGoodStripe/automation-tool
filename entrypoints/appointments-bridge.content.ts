@@ -392,6 +392,8 @@ export default defineContentScript({
         const result = await pageLock(async () => {
           const shown = readResource();
           const read = await collectAppointments(scheduler, from, to, deps);
+          // A provider switched mid-read would tag one provider's visits as another's, and the sync would remove the first's.
+          if (readResource().join('\n') !== shown.join('\n')) throw new Error('The provider in the Resource box changed during the read. Read again.');
           return { ...read, appointments: withProvider(read.appointments, shown), provider: shownProvider(shown) };
         });
         // Read-only: asks for each patient's record the same way the page's own patient panel does.

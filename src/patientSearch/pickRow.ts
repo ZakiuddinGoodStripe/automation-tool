@@ -26,3 +26,22 @@ export function exactRow(rows: ResultRow[], want: ResultRow): number {
   const dob = normDob(want.dob);
   return dob && normDob(r.dob) === dob && name(r.last) === name(want.last) && name(r.first) === name(want.first) ? 0 : -1;
 }
+
+/** The rows of the Add Appointment dialog's results table, as the page shows them (the header names find the columns). */
+export function readResultRows(table: Element | null): { tr: Element; row: ResultRow }[] {
+  const heads = [...(table?.querySelectorAll('thead th') ?? [])].map((th) => (th.textContent ?? '').replace(/\s+/g, ' ').trim().toLowerCase());
+  const col = (label: string) => heads.findIndex((h) => h.startsWith(label));
+  const [cLast, cFirst, cDob] = [col('last name'), col('first name'), col('d.o.b')];
+  return [...(table?.querySelectorAll('tbody tr') ?? [])]
+    .filter((tr) => tr.querySelectorAll('td').length > 1)
+    .map((tr) => {
+      const cells = [...tr.querySelectorAll('td')].map((td) => (td.textContent ?? '').replace(/\s+/g, ' ').trim());
+      return { tr, row: { last: cells[cLast] ?? '', first: cells[cFirst] ?? '', dob: cells[cDob] ?? '' } };
+    });
+}
+
+/** The row to click, read from the table as it is now: the one exact match only (the table may have changed since the search was read). */
+export function pickableRow(table: Element | null, want: ResultRow): Element | null {
+  const rows = readResultRows(table);
+  return exactRow(rows.map((x) => x.row), want) === 0 ? rows[0]!.tr : null;
+}

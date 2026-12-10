@@ -9,6 +9,7 @@ import { buildRequest, extractContext } from '../src/capture/buildRequest';
 import { planWriteBack } from '../src/capture/planWriteBack';
 import { applyWrites } from '../src/capture/applyWrites';
 import type { CapturedField, FieldRequest } from '../src/capture/types';
+import { pickableRow, readResultRows } from '../src/patientSearch/pickRow';
 import {
   isApplyFillRequest,
   isCaptureSchemaRequest,
@@ -230,9 +231,10 @@ export default defineContentScript({
       // unlock the Service type, which is how the dialog shows a patient has been chosen.
       if (isSelectPatientRowRequest(message)) {
         void (async () => {
-          const rows = [...document.querySelectorAll<HTMLElement>('#addApptModal table[id^="DataTables_Table_"] tbody tr')].filter((tr) => tr.querySelectorAll('td').length > 1);
-          if (rows.length !== 1) return sendResponse({ ok: false, error: 'The search no longer shows exactly one patient. Pick the patient yourself.' });
-          rows[0]!.querySelector<HTMLElement>('td')!.click();
+          // Read the table again: it must still show exactly the one person the card names, or nothing is clicked.
+          const tr = pickableRow(document.querySelector('#addApptModal table[id^="DataTables_Table_"]'), message.want);
+          if (!tr) return sendResponse({ ok: false, error: 'The search no longer shows exactly this patient. Pick the patient yourself.' });
+          tr.querySelector<HTMLElement>('td')!.click();
           const service = () => document.querySelector<HTMLSelectElement>('#addApptModal select#serviceTypes');
           const end = Date.now() + 6000;
           while (Date.now() < end && service()?.disabled !== false) await sleep(150);
@@ -259,16 +261,7 @@ export default defineContentScript({
             same = now === last ? same + 1 : 0;
             last = now;
           }
-          const table = document.querySelector('#addApptModal table[id^="DataTables_Table_"]');
-          const heads = [...(table?.querySelectorAll('thead th') ?? [])].map((th) => (th.textContent ?? '').replace(/\s+/g, ' ').trim().toLowerCase());
-          const col = (label: string) => heads.findIndex((h) => h.startsWith(label));
-          const [cLast, cFirst, cDob] = [col('last name'), col('first name'), col('d.o.b')];
-          const rows = [...(table?.querySelectorAll('tbody tr') ?? [])]
-            .filter((tr) => tr.querySelectorAll('td').length > 1)
-            .map((tr) => {
-              const cells = [...tr.querySelectorAll('td')].map((td) => (td.textContent ?? '').replace(/\s+/g, ' ').trim());
-              return { last: cells[cLast] ?? '', first: cells[cFirst] ?? '', dob: cells[cDob] ?? '' };
-            });
+          const rows = readResultRows(document.querySelector('#addApptModal table[id^="DataTables_Table_"]')).map((x) => x.row);
           sendResponse(same >= 4 ? { ok: true, found: rows.length, rows } : { ok: false, error: 'Eyefinity did not finish searching. Press Search yourself.' });
         })();
         return true;

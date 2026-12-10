@@ -439,7 +439,10 @@ export function createRunner(deps: SendDeps, runSync: (watching: boolean) => Pro
         const dob = r.intake?.dateOfBirth || r.patient.dateOfBirth || '';
         if (exactRow(searched.rows, { last: r.patient.lastName, first: r.patient.firstName, dob }) === 0) {
           await step(r.id, 'Choosing the patient…');
-          const chose = (await browser.tabs.sendMessage(tabId, { type: 'SELECT_PATIENT_ROW' })) as SelectPatientRowResponse;
+          const chose = (await browser.tabs.sendMessage(tabId, {
+            type: 'SELECT_PATIENT_ROW',
+            want: { last: r.patient.lastName, first: r.patient.firstName, dob },
+          })) as SelectPatientRowResponse;
           if (!chose.ok) throw stop('error', chose.error);
           return await fill(r, { chained: true, picked: true });
         }

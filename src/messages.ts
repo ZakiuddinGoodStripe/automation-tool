@@ -252,6 +252,8 @@ export type ClickSearchResponse =
 /** Side panel -> Eyefinity tab: click the single result row of the dialog's search (the panel has already checked it is the person). */
 export interface SelectPatientRowRequest {
   type: 'SELECT_PATIENT_ROW';
+  /** The person on the card: the page clicks the row only if the table still shows exactly them. */
+  want: { last: string; first: string; dob: string };
 }
 export type SelectPatientRowResponse = { ok: true } | { ok: false; error: string };
 export const isSelectPatientRowRequest = (m: unknown): m is SelectPatientRowRequest =>

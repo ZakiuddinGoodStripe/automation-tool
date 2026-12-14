@@ -13,8 +13,8 @@ vi.mock('../api/claimRequest', () => ({ claimRequest: vi.fn(), clientId: async (
 import { markRequestScheduled } from '../api/pendingRequests';
 import { claimRequest } from '../api/claimRequest';
 import { ClaimRefusedError, SendAppointmentsError } from '../api/sendAppointments';
-import { createRunner } from './runner';
-import { RUN_LOG_KEY, RUN_STATE_KEY, STAGES_KEY, SYNC_JOB, type RunState } from './runState';
+import { createRunner, nextLabel } from './runner';
+import { RUN_LOG_KEY, RUN_STATE_KEY, STAGE_REQUESTS_KEY, STAGES_KEY, SYNC_JOB, type RunState } from './runState';
 import type { SendDeps } from '../api/sendAppointments';
 import type { SyncOutcome } from './calendarSync';
 
@@ -241,7 +241,11 @@ describe('runner save, the calendar decides', () => {
     appointment: { type: 'Exam', provider: 'Dr P', date: '2026-12-10', startTime: '09:00', endTime: '09:30' },
   };
   const visit = { appointmentId: 'v9', patientId: null, firstName: 'Ann', lastName: 'Lee', date: '2026-12-10', startTime: '09:00', status: [] };
-  const found = () => ({ ok: true, appointments: [visit], areas: null });
+  // The visit is on the calendar once Save was pressed, or when an earlier run already pressed it (a 'filled' stage).
+  const found = () =>
+    sent.includes('PRESS_SAVE') || (local[STAGES_KEY] as Record<string, { step?: string }>)?.r1?.step === 'filled'
+      ? { ok: true, appointments: [visit], areas: null }
+      : { ok: true, appointments: [], areas: null };
   const stored = () => session[RUN_STATE_KEY] as RunState;
   const stillOpen = { ok: false, pressed: true, error: 'Save was pressed but the form is still open. Fix it in Eyefinity and click Save yourself.' };
 
@@ -342,6 +346,14 @@ describe('runner save, the calendar decides', () => {
     expect(stored().notes.r1).toMatchObject({ kind: 'error' });
   });
 
+  it('records the Confirmation Status the calendar shows when an earlier run saved the visit', async () => {
+    local[STAGES_KEY] = { r1: { before: [], step: 'filled', at: Date.now() } };
+    readDay = () => ({ ok: true, appointments: [{ ...visit, confirmed: true }], areas: null });
+    await run();
+    expect(sent).not.toContain('PRESS_SAVE');
+    expect(markRequestScheduled).toHaveBeenCalledWith('r1', 'v9', request.appointment, expect.anything(), 'confirmed');
+  });
+
   it('never presses Schedule appointment when Save worked', async () => {
     await run();
     expect(sent).not.toContain('PRESS_SCHEDULE');
@@ -349,6 +361,7 @@ describe('runner save, the calendar decides', () => {
   });
 
   it('retries a calendar read that fails', async () => {
+    local[STAGES_KEY] = { r1: { before: [], step: 'opened', at: Date.now() } }; // the slot was opened by ChartFill: no read before Save
     readDay = (n) => {
       if (n === 1) throw new Error('A dialog is open in Eyefinity. Close it first.');
       return n === 2 ? { ok: false, error: 'The calendar is not loaded.' } : found();
@@ -359,6 +372,7 @@ describe('runner save, the calendar decides', () => {
   });
 
   it('does not read the calendar when a warning is waiting for a person', async () => {
+    local[STAGES_KEY] = { r1: { before: [], step: 'opened', at: Date.now() } }; // the slot was opened by ChartFill: no read before Save
     saveReply = { ok: false, pressed: true, blocked: true, error: 'Eyefinity warns: Provider unavailable. Review it in Eyefinity and choose yourself.' };
     await run();
     expect(reads).toBe(0);
@@ -633,6 +647,7 @@ describe('runner new patient, the watch keeps the claim', () => {
             case 'CAPTURE_SCHEMA': return { ok: true, request: { formType: 'newPatientForm', captureId: 'c' } };
             case 'APPLY_FILL': return { ok: true, report: { results: [], noData: [], notBound: [], labels: {} } };
             case 'PRESS_SAVE': return { ok: false, error: 'Not saved.' };
+            case 'READ_DAY': return { ok: true, appointments: [], areas: null };
           }
           return undefined;
         },
@@ -690,5 +705,261 @@ describe('runner new patient, the watch keeps the claim', () => {
     release();
     await vi.advanceTimersByTimeAsync(5_000);
     expect(listPending).toHaveBeenCalledTimes(2); // one run after the patient form, not two
+  });
+});
+
+describe('runner safeguards against a false or double booking', () => {
+  let session: Record<string, unknown>;
+  let local: Record<string, unknown>;
+  let sent: string[];
+  let reads: { whileDialogOpen?: boolean; switchProvider?: boolean }[];
+  let formOpen: boolean;
+  let day: () => unknown;
+  let report: unknown;
+  let list: unknown[];
+
+  const slot = { type: 'Exam', provider: 'Dr P', date: '2026-12-10', startTime: '09:00', endTime: '09:30' };
+  const request = { id: 'r1', status: 'approved', patient: { firstName: 'Ann', lastName: 'Lee' }, appointment: slot };
+  const visit = (id: string, startTime = '09:00') => ({ appointmentId: id, patientId: null, firstName: 'Ann', lastName: 'Lee', date: '2026-12-10', startTime, status: [] });
+  const ok = (...v: unknown[]) => ({ ok: true, appointments: v, areas: null });
+  const stored = () => session[RUN_STATE_KEY] as RunState;
+  const stage = () => (local[STAGES_KEY] as Record<string, Record<string, unknown>> | undefined)?.r1;
+  const savePressed = () => sent.includes('PRESS_SAVE');
+  const emptyReport = { results: [], noData: [], notBound: [], labels: {} };
+
+  async function run() {
+    const runner = createRunner({} as SendDeps, async () => ({ kind: 'sent' }));
+    await runner.enqueue('r1');
+    await vi.advanceTimersByTimeAsync(60_000);
+    return runner;
+  }
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    session = {};
+    local = {};
+    sent = [];
+    reads = [];
+    formOpen = true;
+    day = () => ok();
+    report = emptyReport;
+    list = [request];
+    vi.mocked(markRequestScheduled).mockReset();
+    listPending.mockReset();
+    listPending.mockImplementation(async () => list);
+    vi.stubGlobal('browser', {
+      storage: {
+        session: {
+          get: async (k: string) => ({ [k]: session[k] }),
+          set: async (items: Record<string, unknown>) => void Object.assign(session, items),
+        },
+        local: {
+          get: async (k: string) => ({ [k]: local[k] }),
+          set: async (items: Record<string, unknown>) => void Object.assign(local, items),
+        },
+      },
+      tabs: {
+        query: async () => [{ id: 1, url: 'https://pm.eyefinity.com/x', active: true }],
+        sendMessage: async (_id: number, m: { type: string; whileDialogOpen?: boolean; switchProvider?: boolean }) => {
+          sent.push(m.type);
+          switch (m.type) {
+            case 'CAPTURE_SCHEMA': return formOpen ? { ok: true, request: { formType: 'newAppointmentForm', captureId: 'c' } } : { ok: false, error: 'No form.' };
+            case 'READ_APPT_SLOT': return { ok: true, open: formOpen, resource: 'Dr P', date: '12/10/2026', time: '9:00 AM' };
+            case 'APPLY_FILL': return { ok: true, report };
+            case 'SET_CONFIRMATION': return { ok: true };
+            case 'PRESS_SAVE': return { ok: true };
+            case 'CLOSE_APPT_DIALOG': return { ok: true, wasOpen: true };
+            case 'OPEN_SLOT': return { ok: true };
+            case 'READ_DAY': reads.push(m); return day();
+          }
+          return undefined;
+        },
+      },
+    });
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  describe('A: the visits the patient had before Save', () => {
+    it('notes them first when the form was opened by hand, so an old visit is not taken for the new one', async () => {
+      day = () => (savePressed() ? ok(visit('old', '08:00'), visit('v9')) : ok(visit('old', '08:00')));
+      await run();
+      expect(reads[0]).toMatchObject({ whileDialogOpen: true, switchProvider: false });
+      expect(markRequestScheduled).toHaveBeenCalledTimes(1);
+      expect(vi.mocked(markRequestScheduled).mock.calls[0]![1]).toBe('v9');
+    });
+
+    it('does not report the old visit when no new one appears', async () => {
+      day = () => ok(visit('old', '09:00'));
+      await run();
+      expect(markRequestScheduled).not.toHaveBeenCalled();
+    });
+
+    it('stops without pressing Save when the day cannot be read', async () => {
+      day = () => ({ ok: false, error: 'The calendar is not loaded.' });
+      await run();
+      expect(savePressed()).toBe(false);
+      expect(stored().notes.r1).toMatchObject({ kind: 'error', text: expect.stringContaining('close the dialog') });
+      expect(stored().notes.r1!.text).toContain('Continue');
+    });
+
+    it('notes them too before the patient form is saved, when no stage is recorded', async () => {
+      list = [{ ...request, patient: { ...request.patient, dateOfBirth: '1980-01-02', phone: '5551234567', email: 'a@b.c', details: { birthSex: 'female', middleInitial: '', suffix: '', preferredName: '', addressLine2: '', phoneType: 'mobile' } } }];
+      report = { results: [{ key: 'newPatient.lastName', status: 'filled' }], noData: [], notBound: [], labels: {} };
+      formOpen = true;
+      (browser.tabs as { sendMessage: unknown }).sendMessage = async (_id: number, m: { type: string; whileDialogOpen?: boolean }) => {
+        sent.push(m.type);
+        switch (m.type) {
+          case 'CAPTURE_SCHEMA': return { ok: true, request: { formType: 'newPatientForm', captureId: 'c' } };
+          case 'APPLY_FILL': return { ok: true, report };
+          case 'PRESS_SAVE': return { ok: false, error: 'Not saved.' };
+          case 'READ_DAY': reads.push(m); return ok(visit('old', '08:00'));
+        }
+        return undefined;
+      };
+      await run();
+      expect(stage()?.before).toEqual(['old']);
+    });
+  });
+
+  describe('B: a visit at the same time with nothing recorded', () => {
+    beforeEach(() => {
+      formOpen = false;
+      day = () => ok(visit('phone'));
+    });
+
+    it('is not reported on its own, and asks the operator', async () => {
+      await run();
+      expect(markRequestScheduled).not.toHaveBeenCalled();
+      expect(sent).not.toContain('OPEN_SLOT');
+      expect(stored().notes.r1).toMatchObject({ kind: 'info', text: expect.stringContaining('Eyefinity already has Ann Lee at 9:00 AM on') });
+      expect(stored().notes.r1!.text).toContain("press Confirm it's saved");
+    });
+
+    it("is reported when the operator presses Confirm it's saved", async () => {
+      const runner = await run();
+      expect(nextLabel(request as never, stage() as never)).toBe("Confirm it's saved");
+      await runner.enqueue('r1');
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(markRequestScheduled).toHaveBeenCalledTimes(1);
+      expect(vi.mocked(markRequestScheduled).mock.calls[0]![1]).toBe('phone');
+      expect(stage()).toBeUndefined();
+    });
+
+    it('is not reported once that visit is gone, whatever the operator pressed', async () => {
+      const runner = await run();
+      day = () => ok();
+      await runner.enqueue('r1');
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(markRequestScheduled).not.toHaveBeenCalled();
+      expect(sent).not.toContain('OPEN_SLOT');
+    });
+  });
+
+  describe('C: the slot that was filled', () => {
+    const filled = { before: [], step: 'filled', at: Date.now(), slot };
+    const changed = { ...request, appointment: { ...slot, startTime: '10:00', endTime: '10:30' } };
+
+    it('records the slot, and a snapshot of the request, when it is filled', async () => {
+      await run();
+      expect(markRequestScheduled).not.toHaveBeenCalled(); // the visit is not on the calendar: the stage stays
+      expect(stage()).toMatchObject({ step: 'filled', slot });
+      expect((session[STAGE_REQUESTS_KEY] as Record<string, unknown>).r1).toMatchObject({ id: 'r1', appointment: slot }); // the patient part is kept in memory only
+    });
+
+    it('reports the visit at the slot that was filled, not the slot the request has now (dialog gone)', async () => {
+      local[STAGES_KEY] = { r1: filled };
+      list = [changed];
+      formOpen = false;
+      day = () => ok(visit('v9', '09:00'));
+      await run();
+      expect(sent).not.toContain('OPEN_SLOT');
+      expect(markRequestScheduled).toHaveBeenCalledWith('r1', 'v9', slot, expect.anything(), undefined);
+    });
+
+    it('reports the visit at the slot that was filled when the dialog is still open', async () => {
+      local[STAGES_KEY] = { r1: filled };
+      list = [changed];
+      day = () => ok(visit('v9', '09:00'));
+      await run();
+      expect(markRequestScheduled).toHaveBeenCalledWith('r1', 'v9', slot, expect.anything(), undefined);
+    });
+  });
+
+  describe('D: the request is gone from the list', () => {
+    const snapshot = { id: 'r1', patient: { firstName: 'Ann', lastName: 'Lee' }, appointment: slot };
+    beforeEach(() => {
+      list = [];
+      formOpen = false;
+    });
+
+    it('reports a visit ChartFill saved, so the service can turn it into a cancel task', async () => {
+      local[STAGES_KEY] = { r1: { before: [], step: 'filled', at: Date.now(), slot } };
+      session[STAGE_REQUESTS_KEY] = { r1: snapshot };
+      day = () => ok(visit('v9'));
+      await run();
+      expect(markRequestScheduled).toHaveBeenCalledTimes(1);
+      expect(vi.mocked(markRequestScheduled).mock.calls[0]!.slice(0, 3)).toEqual(['r1', 'v9', slot]);
+      expect(stage()).toBeUndefined();
+    });
+
+    it('clears the stage when the visit is not on the calendar', async () => {
+      local[STAGES_KEY] = { r1: { before: [], step: 'filled', at: Date.now(), slot } };
+      session[STAGE_REQUESTS_KEY] = { r1: snapshot };
+      await run();
+      expect(markRequestScheduled).not.toHaveBeenCalled();
+      expect(stage()).toBeUndefined();
+      expect((session[STAGE_REQUESTS_KEY] as Record<string, unknown>).r1).toBeUndefined();
+      expect(stored().notes.r1).toBeUndefined();
+    });
+
+    it('reads nothing when there is no filled stage', async () => {
+      await run();
+      expect(sent).toEqual([]);
+      expect(markRequestScheduled).not.toHaveBeenCalled();
+    });
+  });
+
+  it('keeps the patient out of storage.local: the stage on disk holds ids, the slot and times only', async () => {
+    report = { results: [{ key: 'appointment.duration', label: 'Duration', status: 'kept', value: '45 min.' }], noData: [], notBound: [], labels: {} };
+    await run();
+    expect(stage()).toMatchObject({ step: 'filled' });
+    expect(JSON.stringify(local)).not.toContain(request.patient.lastName);
+    expect((session[STAGE_REQUESTS_KEY] as Record<string, { patient: { lastName: string } }>).r1!.patient.lastName).toBe(request.patient.lastName);
+  });
+
+  describe('E: Save only when every field filled', () => {
+    const fieldReport = (key: string, status: string, value?: string) => ({ results: [{ key, label: key, status, value }], noData: [], notBound: [], labels: {} });
+
+    it.each([
+      ['appointment.duration', 'kept', '45 min.', 'Duration'],
+      ['appointment.startTime', 'invalid', '', 'Time'],
+      ['appointment.type', 'notFound', undefined, 'Service type'],
+    ])('does not press Save when %s comes back %s', async (key, status, value, title) => {
+      report = fieldReport(key, status, value);
+      await run();
+      expect(savePressed()).toBe(false);
+      const text = stored().notes.r1!.text;
+      expect(stored().notes.r1!.kind).toBe('error');
+      expect(text).toContain(title);
+      if (value) expect(text).toContain(value);
+      expect(text).toContain("Confirm it's saved");
+      expect(stage()).toMatchObject({ step: 'filled' });
+    });
+
+    it('presses Save when the field is already right or was filled', async () => {
+      report = fieldReport('appointment.duration', 'unchanged');
+      await run();
+      expect(savePressed()).toBe(true);
+    });
+
+    it('does not press Save when Eyefinity offers no such length', async () => {
+      list = [{ ...request, appointment: { ...slot, endTime: '09:07' } }];
+      await run();
+      expect(savePressed()).toBe(false);
+      expect(stored().notes.r1).toMatchObject({ kind: 'error', text: expect.stringContaining('Duration') });
+    });
   });
 });

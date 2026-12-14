@@ -2,16 +2,19 @@ import { describe, expect, it } from 'vitest';
 import {
   buildExport,
   collectAppointments,
+  dataUrl,
   parseCard,
   parseDateKey,
+  parseEhrDate,
   shownProvider,
   toAppointment,
+  toDateKey,
+  toRawEvents,
   toPatientDetails,
   attachPatientDetails,
   waitForSettle,
   withProvider,
   type RawEvent,
-  type SchedulerLike,
   type WaitDeps,
 } from './appointments';
 
@@ -107,73 +110,140 @@ describe('waitForSettle', () => {
   });
 });
 
-/** A scheduler that holds three weeks and "loads" a week's events when it is viewed. */
-function fakeScheduler(weeks: Record<string, RawEvent[]>) {
-  const loaded: RawEvent[] = [];
-  const sunday = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate() - d.getDay());
-  let state = { date: new Date(2026, 10, 3), mode: 'week', min_date: sunday(new Date(2026, 10, 3)), max_date: new Date(2026, 10, 8) };
-  const views: string[] = [];
-  const scheduler: SchedulerLike = {
-    getEvents: () => loaded,
-    clearAll: () => void loaded.splice(0),
-    getState: () => state,
-    setCurrentView(date, mode) {
-      const min = sunday(date);
-      state = { date, mode, min_date: min, max_date: new Date(min.getFullYear(), min.getMonth(), min.getDate() + 7) };
-      views.push(`${min.getMonth() + 1}/${min.getDate()}`);
-      for (const e of weeks[`${min.getMonth() + 1}/${min.getDate()}`] ?? []) if (!loaded.includes(e)) loaded.push(e);
-    },
-  };
-  return { scheduler, views };
-}
+describe('parseEhrDate', () => {
+  it("reads Eyefinity's MM/dd/yyyy HH:mm as a local time and rejects anything else", () => {
+    expect(parseEhrDate('12/15/2026 12:00')).toEqual(new Date(2026, 11, 15, 12, 0));
+    expect(parseEhrDate('1/5/2026 9:05')).toEqual(new Date(2026, 0, 5, 9, 5));
+    expect(parseEhrDate('12/15/2026 12:00:30')).toEqual(new Date(2026, 11, 15, 12, 0, 30));
+    expect(parseEhrDate('2026-12-15')).toBeNull();
+  });
+});
+
+describe('toRawEvents', () => {
+  const wire = { id: 5, PatientId: 42, start_date: '12/15/2026 12:00', end_date: '12/15/2026 12:20' };
+
+  it('turns the time strings into dates', () => {
+    const [e] = toRawEvents([wire]);
+    expect(e!.start_date).toEqual(new Date(2026, 11, 15, 12, 0));
+    expect(e!.end_date).toEqual(new Date(2026, 11, 15, 12, 20));
+    expect(e!.id).toBe(5);
+  });
+  it('throws when the reply is not a list', () => {
+    expect(() => toRawEvents({ error: 'signed out' })).toThrow(/did not send the calendar/);
+  });
+  it('throws on a visit without an id instead of merging it with the others', () => {
+    for (const id of [undefined, null, '']) {
+      expect(() => toRawEvents([{ ...wire, id }])).toThrow('Eyefinity sent a visit without an id. Nothing was read.');
+    }
+  });
+  it('throws on a time it cannot read instead of dropping the visit', () => {
+    expect(() => toRawEvents([wire, { ...wire, id: 6, start_date: 'tomorrow' }])).toThrow(/cannot read \(tomorrow\)/);
+  });
+});
+
+describe('dataUrl', () => {
+  it("builds the calendar's own week request from its load url", () => {
+    const url = new URL(
+      dataUrl('Data?userId=7&officeId=1946&inactive=0', 'https://pm.eyefinity.com/Appointments/Calendar', new Date(2026, 11, 13), new Date(2026, 11, 20), -330, 99),
+    );
+    expect(url.pathname).toBe('/Appointments/Data');
+    expect(Object.fromEntries(url.searchParams)).toEqual({
+      userId: '7',
+      officeId: '1946',
+      inactive: '0',
+      from: '2026-12-13',
+      to: '2026-12-20',
+      timeshift: '-330',
+      uid: '99',
+    });
+  });
+});
 
 describe('collectAppointments', () => {
-  const idle = () => {
-    const time = fakeTime();
-    return { ...time, busy: () => false, count: () => 0 } satisfies WaitDeps;
-  };
+  const at = (id: number, day: number, hour = 9, over: Partial<RawEvent> = {}) =>
+    event({ id, start_date: new Date(2026, 10, day, hour, 0), end_date: new Date(2026, 10, day, hour, 20), ...over });
+  const key = (d: Date) => toDateKey(d);
 
-  it('walks each week in range, filters to the range, skips non-appointments, and restores the view', async () => {
-    const w1 = event({ id: 1, start_date: new Date(2026, 10, 2, 9, 0), end_date: new Date(2026, 10, 2, 9, 20) });
-    const w1late = event({ id: 2, start_date: new Date(2026, 10, 6, 15, 0), end_date: new Date(2026, 10, 6, 15, 20) });
-    const closed = event({ id: 3, PatientId: undefined, text: 'Closed' });
-    const w2 = event({ id: 4, start_date: new Date(2026, 10, 9, 8, 0), end_date: new Date(2026, 10, 9, 8, 20) });
-    const { scheduler, views } = fakeScheduler({ '11/1': [w1, w1late, closed], '11/8': [w2] });
-
-    // Range starts Tue Nov 3 and ends Mon Nov 9: spans two weeks, and Mon Nov 2 is out of range.
-    const result = await collectAppointments(scheduler, new Date(2026, 10, 3), new Date(2026, 10, 9), idle());
-
-    expect(result.appointments.map((a) => a.appointmentId)).toEqual(['2', '4']);
+  it('reads only what the fetch returns, filters to the range, skips non-appointments and sorts', async () => {
+    const all = [at(2, 6, 15), at(1, 2), at(3, 4, 9, { PatientId: undefined, text: 'Closed' }), at(4, 9, 8), at(5, 3, 9)];
+    const calls: string[] = [];
+    const fetchEvents = async (from: Date, to: Date) => {
+      calls.push(`${key(from)}..${key(to)}`);
+      return all;
+    };
+    // Tue Nov 3 to Mon Nov 9 is seven days, so one request; Mon Nov 2 is out of range.
+    const result = await collectAppointments(fetchEvents, new Date(2026, 10, 3), new Date(2026, 10, 9), '8671');
+    expect(result.appointments.map((a) => a.appointmentId)).toEqual(['5', '2', '4']);
     expect(result.incompleteWeeks).toEqual([]);
-    expect(views).toEqual(['11/1', '11/8', '11/1']); // last one is the restore to the original week
-    expect(scheduler.getState().date).toEqual(new Date(2026, 10, 3));
+    expect(calls).toEqual(['2026-11-03..2026-11-10']);
   });
 
-  it('reports weeks that did not finish loading', async () => {
-    const { scheduler } = fakeScheduler({});
-    const time = fakeTime();
-    const result = await collectAppointments(
-      scheduler,
+  it('asks in chunks of at most seven days', async () => {
+    const calls: string[] = [];
+    await collectAppointments(
+      async (from, to) => {
+        calls.push(`${key(from)}..${key(to)}`);
+        return [];
+      },
       new Date(2026, 10, 3),
-      new Date(2026, 10, 3),
-      { ...time, busy: () => true, count: () => 0 },
-      { timeoutMs: 500 },
+      new Date(2026, 10, 12),
+      '8671',
     );
-    expect(result.incompleteWeeks).toEqual(['2026-11-01']);
+    expect(calls).toEqual(['2026-11-03..2026-11-10', '2026-11-10..2026-11-13']);
   });
 
-  it('a fresh read drops a visit deleted in Eyefinity after its week was loaded', async () => {
-    // Eyefinity keeps a loaded week and does not fetch it again: a visit deleted since stays in the page's memory.
-    const kept = event({ id: 1, start_date: new Date(2026, 10, 3, 9, 0), end_date: new Date(2026, 10, 3, 9, 20) });
-    const deleted = event({ id: 2, start_date: new Date(2026, 10, 3, 13, 10), end_date: new Date(2026, 10, 3, 13, 30) });
-    const weeks: Record<string, RawEvent[]> = { '11/1': [kept, deleted] };
-    const { scheduler } = fakeScheduler(weeks);
-    const day = new Date(2026, 10, 3);
-    await collectAppointments(scheduler, day, day, idle());
-    weeks['11/1'] = [kept]; // deleted in Eyefinity
+  it("does not read a visit that is only in the page's memory", async () => {
+    // A visit that is only in the page's memory (pressed Save, Eyefinity has not saved it) is not read: only the server's list counts.
+    const saved = at(1, 3);
+    const result = await collectAppointments(async () => [saved], new Date(2026, 10, 3), new Date(2026, 10, 3), '8671');
+    expect(result.appointments.map((a) => a.appointmentId)).toEqual(['1']);
+  });
 
-    expect((await collectAppointments(scheduler, day, day, idle())).appointments.map((a) => a.appointmentId)).toEqual(['1', '2']); // the stale cache
-    expect((await collectAppointments(scheduler, day, day, idle(), undefined, undefined, true)).appointments.map((a) => a.appointmentId)).toEqual(['1']);
+  it('drops a visit deleted in Eyefinity on the next read', async () => {
+    const kept = at(1, 3);
+    const deleted = at(2, 3, 13);
+    let list = [kept, deleted];
+    const day = new Date(2026, 10, 3);
+    const read = async () => (await collectAppointments(async () => list, day, day, '8671')).appointments.map((a) => a.appointmentId);
+    expect(await read()).toEqual(['1', '2']);
+    list = [kept];
+    expect(await read()).toEqual(['1']);
+  });
+
+  it('reports a chunk that failed and still reads the others', async () => {
+    const result = await collectAppointments(
+      async (from) => {
+        if (key(from) === '2026-11-10') throw new Error('boom');
+        return [at(1, 4)];
+      },
+      new Date(2026, 10, 3),
+      new Date(2026, 10, 12),
+      '8671',
+    );
+    expect(result.incompleteWeeks).toEqual(['2026-11-10']);
+    expect(result.error).toBe('boom');
+    expect(result.appointments.map((a) => a.appointmentId)).toEqual(['1']);
+  });
+
+  it("keeps only the chosen provider's visits when the server sends several providers", async () => {
+    const day = new Date(2026, 10, 3);
+    const both = [at(1, 3, 9, { resourceId: 8671 }), at(2, 3, 10, { resourceId: 9999 }), at(3, 3, 11, { resourceId: '8671' })];
+    const result = await collectAppointments(async () => both, day, day, '8671');
+    expect(result.appointments.map((a) => a.appointmentId)).toEqual(['1', '3']);
+  });
+  it("gives an empty day when the week only has another provider's visits", async () => {
+    const day = new Date(2026, 10, 3);
+    const result = await collectAppointments(async () => [at(1, 3, 9, { resourceId: 9999 })], day, day, '8671');
+    expect(result.appointments).toEqual([]);
+    expect(result.incompleteWeeks).toEqual([]);
+  });
+  it('throws on a visit without a provider instead of guessing whose it is', async () => {
+    const day = new Date(2026, 10, 3);
+    for (const resourceId of [undefined, null]) {
+      await expect(collectAppointments(async () => [at(1, 3, 9, { resourceId: resourceId as unknown as undefined })], day, day, '8671')).rejects.toThrow(
+        'Eyefinity sent a visit without a provider. Nothing was read.',
+      );
+    }
   });
 });
 

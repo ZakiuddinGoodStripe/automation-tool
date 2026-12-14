@@ -23,8 +23,6 @@ export interface RawEvent {
 
 export interface SchedulerLike {
   getEvents(): RawEvent[];
-  /** Empties the page's events and its record of loaded weeks, so each week is fetched again when viewed. */
-  clearAll(): void;
   getState(): { date: Date; mode: string; min_date: Date; max_date: Date };
   setCurrentView(date: Date, mode: string): void;
 }
@@ -277,52 +275,83 @@ export async function waitForSettle(deps: WaitDeps, { tickMs = 100, quietMs = 60
   return false;
 }
 
-export interface CollectResult {
-  appointments: Appointment[];
-  /** Weeks that never finished loading in time; their appointments may be missing. */
-  incompleteWeeks: string[];
+/** Reads `MM/dd/yyyy HH:mm` (optionally with `:ss`), the way Eyefinity's server writes a time, as a local date; null if it is anything else. */
+export function parseEhrDate(s: string): Date | null {
+  const m = /^(\d{1,2})\/(\d{1,2})\/(\d{4}) (\d{1,2}):(\d{2})(?::(\d{2}))?$/.exec(s.trim());
+  if (!m) return null;
+  const [month, day, year, hour, minute, second] = [m[1], m[2], m[3], m[4], m[5], m[6] ?? '0'].map(Number) as [number, number, number, number, number, number];
+  const d = new Date(year, month - 1, day, hour, minute, second);
+  return d.getFullYear() === year && d.getMonth() === month - 1 && d.getDate() === day ? d : null;
 }
 
 /**
- * Visits each calendar week touching [from, to], collects the loaded events, and puts the calendar back on the week the operator was viewing.
- * The scheduler caches events it has loaded, so each id is read once and the range is applied afterwards.
+ * Reads the calendar's own server reply (a list of events whose times are text). A time that cannot be read throws:
+ * dropping that visit would make the sync remove it.
+ */
+export function toRawEvents(json: unknown): RawEvent[] {
+  if (!Array.isArray(json)) throw new Error('Eyefinity did not send the calendar. Reload the Eyefinity page (F5), then try again.');
+  const toDate = (v: unknown): Date => {
+    const d = v instanceof Date ? v : typeof v === 'string' ? parseEhrDate(v) : null;
+    if (!d) throw new Error(`Eyefinity sent a time ChartFill cannot read (${String(v)}). Nothing was read.`);
+    return d;
+  };
+  return json.map((e: RawEvent) => {
+    if (e.id === undefined || e.id === null || e.id === '') throw new Error('Eyefinity sent a visit without an id. Nothing was read.');
+    return { ...e, start_date: toDate(e.start_date), end_date: toDate(e.end_date) };
+  });
+}
+
+/** The address of one week of the calendar's data: the page's own load url with the range, time zone and a cache-buster set. */
+export function dataUrl(loadUrl: string, pageUrl: string, from: Date, toExclusive: Date, timeshift: number, uid: number): string {
+  const url = new URL(loadUrl, pageUrl);
+  url.searchParams.set('timeshift', String(timeshift));
+  url.searchParams.set('uid', String(uid));
+  url.searchParams.set('from', toDateKey(from));
+  url.searchParams.set('to', toDateKey(toExclusive));
+  return url.toString();
+}
+
+export interface CollectResult {
+  appointments: Appointment[];
+  /** Weeks that could not be read; their appointments may be missing. */
+  incompleteWeeks: string[];
+  /** Why the last of those failed. */
+  error?: string;
+}
+
+/**
+ * Reads [from, to] from Eyefinity's server in chunks of at most seven days, so only what the server has saved counts.
+ * Eyefinity sends every provider's visits of the office and hides the others in the browser, so only the visits of
+ * `resourceId` (the provider shown in the Resource box) are kept. A visit without a provider throws: whose it is is never guessed.
  */
 export async function collectAppointments(
-  scheduler: SchedulerLike,
+  fetchEvents: (from: Date, toExclusive: Date) => Promise<RawEvent[]>,
   from: Date,
   to: Date,
-  deps: WaitDeps,
-  options?: WaitOptions,
-  /** Called while each week is shown and loaded, before the next one (to read what only the page shows). */
-  onWeek?: () => void,
-  /**
-   * Fetch every week again. Eyefinity keeps a week once loaded and never fetches it again, so without this a visit
-   * deleted since (a cancel in Eyefinity deletes it) is still read as booked. Never while an Eyefinity dialog is open.
-   */
-  fresh = false,
+  resourceId: string,
 ): Promise<CollectResult> {
-  const original = scheduler.getState();
-  if (fresh) scheduler.clearAll();
-  const originalDate = new Date(original.date);
-  const originalMode = original.mode;
   const byId = new Map<string, RawEvent>();
   const incompleteWeeks: string[] = [];
+  let error: string | undefined;
   const endKey = toDateKey(to);
+  const dayAfter = new Date(to.getFullYear(), to.getMonth(), to.getDate() + 1);
 
-  try {
-    let cursor = new Date(from);
-    for (let guard = 0; guard < 200 && toDateKey(cursor) <= endKey; guard++) {
-      scheduler.setCurrentView(cursor, 'week');
-      const { min_date, max_date } = scheduler.getState();
-      const loaded = await waitForSettle(deps, options);
-      if (!loaded) incompleteWeeks.push(toDateKey(min_date));
-      for (const e of scheduler.getEvents()) byId.set(String(e.id), e);
-      onWeek?.();
-      // Step by the scheduler's own week boundaries so the first-day-of-week setting never matters.
-      cursor = new Date(max_date);
+  let start = new Date(from);
+  while (start < dayAfter) {
+    const week = new Date(start.getFullYear(), start.getMonth(), start.getDate() + 7);
+    const end = week < dayAfter ? week : dayAfter;
+    let events: RawEvent[] = [];
+    try {
+      events = await fetchEvents(start, end);
+    } catch (e) {
+      incompleteWeeks.push(toDateKey(start));
+      error = e instanceof Error ? e.message : String(e);
     }
-  } finally {
-    scheduler.setCurrentView(originalDate, originalMode);
+    for (const e of events) {
+      if (e.resourceId === undefined || e.resourceId === null) throw new Error('Eyefinity sent a visit without a provider. Nothing was read.');
+      if (String(e.resourceId) === resourceId) byId.set(String(e.id), e);
+    }
+    start = end;
   }
 
   const fromKey = toDateKey(from);
@@ -331,7 +360,7 @@ export async function collectAppointments(
     .map(toAppointment)
     .filter((a) => a.date >= fromKey && a.date <= endKey)
     .sort((a, b) => (a.date + a.startTime).localeCompare(b.date + b.startTime) || a.appointmentId.localeCompare(b.appointmentId));
-  return { appointments, incompleteWeeks };
+  return { appointments, incompleteWeeks, ...(error ? { error } : {}) };
 }
 
 export interface AppointmentExport {

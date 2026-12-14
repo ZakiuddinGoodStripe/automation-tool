@@ -189,7 +189,8 @@ export function toPatientFormValues(r: PendingRequest): Record<string, FieldValu
 }
 
 export type SavedMatch =
-  | { ok: true; appointmentId: string }
+  /** `confirmed`: the Confirmation Status the calendar shows for it, when the calendar says. */
+  | { ok: true; appointmentId: string; confirmed?: boolean }
   | { ok: false; reason: 'notFound' | 'ambiguous' };
 
 const sameText = (a: string, b: string) => a.replace(/\s+/g, ' ').trim().toLowerCase() === b.replace(/\s+/g, ' ').trim().toLowerCase();
@@ -209,6 +210,8 @@ export function patientVisitIds(calendar: Appointment[], r: PendingRequest): str
   return calendar.filter((a) => a.date === r.appointment.date && !isCancelled(a) && isThisPatient(a, r)).map((a) => a.appointmentId);
 }
 
+const found = (a: Appointment): SavedMatch => ({ ok: true, appointmentId: a.appointmentId, ...(typeof a.confirmed === 'boolean' ? { confirmed: a.confirmed } : {}) });
+
 /**
  * Finds the appointment the operator saved in the EHR calendar, on the request's day, for this patient.
  * With `before` (the patient's visits on that day before the slot was opened): the one entry that is new, so a time
@@ -218,7 +221,7 @@ export function patientVisitIds(calendar: Appointment[], r: PendingRequest): str
 export function findSavedAppointment(calendar: Appointment[], r: PendingRequest, before?: string[]): SavedMatch {
   const people = calendar.filter((a) => a.date === r.appointment.date && !isCancelled(a) && isThisPatient(a, r));
   const hits = before ? people.filter((a) => !before.includes(a.appointmentId)) : people.filter((a) => a.startTime === r.appointment.startTime);
-  if (hits.length === 1) return { ok: true, appointmentId: hits[0]!.appointmentId };
+  if (hits.length === 1) return found(hits[0]!);
   return { ok: false, reason: hits.length === 0 ? 'notFound' : 'ambiguous' };
 }
 
@@ -229,7 +232,7 @@ export function findSavedAppointment(calendar: Appointment[], r: PendingRequest,
 export function findMovedAppointment(calendar: Appointment[], r: PendingRequest): SavedMatch {
   const live = calendar.filter((a) => a.date === r.appointment.date && !isCancelled(a));
   const byId = live.filter((a) => a.appointmentId === r.externalAppointmentId && a.startTime === r.appointment.startTime);
-  if (byId.length === 1) return { ok: true, appointmentId: byId[0]!.appointmentId };
+  if (byId.length === 1) return found(byId[0]!);
   return findSavedAppointment(live, r);
 }
 

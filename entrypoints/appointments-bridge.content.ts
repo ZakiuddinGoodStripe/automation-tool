@@ -1,15 +1,17 @@
 import {
   attachPatientDetails,
   collectAppointments,
+  dataUrl,
   parseDateKey,
   toPatientDetails,
+  toRawEvents,
+  waitForSettle,
   type PatientDetails,
   type SchedulerLike,
-  type WaitDeps,
   shownProvider,
   withProvider,
 } from '../src/appointments/appointments';
-import { dayShading, highlightStart, providerProblem, slotStart, type DayArea } from '../src/calendar/openSlot';
+import { dayShading, highlightStart, providerProblem, serverClash, slotStart, type DayArea } from '../src/calendar/openSlot';
 import { toEhrTime } from '../src/appointments/pendingRequests';
 import { createPageLock } from '../src/appointments/pageLock';
 import { buildSearchBody, searchEhrPatients, toRows, verifyEhrPatient, type PatientQuery, type PatientRow } from '../src/patientSearch/patientSearch';
@@ -53,8 +55,8 @@ async function findRows(q: PatientQuery): Promise<{ rows: PatientRow[]; total: n
 }
 
 // Runs in the page's own JavaScript world: the calendar is a DHTMLX Scheduler held in `window.scheduler`,
-// which the isolated content script cannot see. This reads the events the page itself loads by stepping the
-// calendar week by week, then puts it back on the week the operator was viewing. It never writes to the page's data.
+// which the isolated content script cannot see. This reads the visits from the server endpoint the calendar itself loads
+// from (GET only), so only what Eyefinity has saved counts. It never writes to the page's data.
 export default defineContentScript({
   matches: ['https://pm.eyefinity.com/*'],
   world: 'MAIN',
@@ -147,6 +149,30 @@ export default defineContentScript({
     // The toolbar's provider box (the visible one; a narrow window uses the Overflow copy). The filter boxes are not it.
     const resourceBox = () => [...document.querySelectorAll<HTMLSelectElement>('#toolbarResourcesSelect, #toolbarResourcesSelectOverflow')].find((s) => s.offsetParent !== null) ?? document.querySelector<HTMLSelectElement>('#toolbarResourcesSelect');
     const readResource = () => [...(resourceBox()?.selectedOptions ?? [])].map((o) => o.text);
+    /** The value of the one provider shown in the Resource box; undefined with none or several. */
+    const shownResourceId = () => {
+      const o = [...(resourceBox()?.selectedOptions ?? [])];
+      return o.length === 1 ? o[0]!.value : undefined;
+    };
+    /** The one provider shown in the Resource box, or an error: a read for "no provider" must never be made. */
+    const oneProviderId = () => {
+      const id = shownResourceId();
+      if (id === undefined) throw new Error("Choose exactly one provider in Eyefinity's Resource box, then try again.");
+      return id;
+    };
+    /** One range of visits from the server endpoint the calendar loads from; it holds every provider's visits of the office (the page hides the others). */
+    async function fetchEvents(from: Date, toExclusive: Date) {
+      const loadUrl = (window as unknown as { scheduler?: { _load_url?: string } }).scheduler?._load_url;
+      if (!loadUrl) throw new Error('The appointment calendar is not loaded. Open Appointments > Calendar and reload the page.');
+      const res = await fetch(dataUrl(loadUrl, location.href, from, toExclusive, new Date().getTimezoneOffset(), Date.now()), {
+        credentials: 'include',
+        headers: { Accept: 'application/json' },
+      });
+      if (!res.ok || !(res.headers.get('content-type') ?? '').includes('json')) {
+        throw new Error('Eyefinity did not send the calendar (signed out?). Reload the Eyefinity page (F5), then try again.');
+      }
+      return toRawEvents(await res.json());
+    }
     const same = (a: string, b: string) => a.replace(/\s+/g, ' ').trim().toLowerCase() === b.replace(/\s+/g, ' ').trim().toLowerCase();
 
     /**
@@ -168,7 +194,7 @@ export default defineContentScript({
           wrapped?.trigger('change');
           await until(() => !providerProblem(readResource(), provider), 3000);
           await sleep(500);
-          await until(() => inFlight === 0, 8000);
+          if (!(await until(() => inFlight === 0, 8000))) throw new Error('Eyefinity is still switching provider. Try again in a moment.');
         }
       }
       const wrongProvider = providerProblem(readResource(), provider);
@@ -207,22 +233,26 @@ export default defineContentScript({
       await ensureProvider(provider, pick);
       const day = parseDateKey(date);
       if (!day) throw new Error('Choose a valid date.');
-      let areas: DayArea[] | null = null;
-      const result = await collectAppointments(
-        scheduler,
-        day,
-        day,
-        { busy: () => inFlight > 0, count: () => scheduler.getEvents().length, sleep, now: () => Date.now() },
-        undefined,
-        () => {
+      const result = await collectAppointments(fetchEvents, day, day, oneProviderId());
+      if (result.incompleteWeeks.length) {
+        throw new Error(result.error ? `Could not read Eyefinity's calendar: ${result.error}` : 'The calendar did not finish loading that week. Try again.');
+      }
+      // The day's shading is read from the page, so that week must be on screen; the week the operator was viewing is put back after.
+      let areas: DayArea[] | null;
+      const state = scheduler.getState();
+      if (day >= state.min_date && day < state.max_date) {
+        areas = readAreas(date);
+      } else {
+        try {
+          scheduler.setCurrentView(day, 'week');
+          await waitForSettle({ busy: () => inFlight > 0, count: () => scheduler.getEvents().length, sleep, now: () => Date.now() });
           areas = readAreas(date);
-        },
-        !modalOpen(),
-      );
-      if (result.incompleteWeeks.length) throw new Error('The calendar did not finish loading that week. Try again.');
+        } finally {
+          scheduler.setCurrentView(state.date, state.mode);
+        }
+      }
       // How the calendar shades that day (open, exception, closed). Null when it drew no areas (then nothing is judged by them).
-      const found = areas as DayArea[] | null;
-      return { appointments: result.appointments.filter((a) => a.date === date), areas: found && found.length ? dayShading(found) : null };
+      return { appointments: result.appointments.filter((a) => a.date === date), areas: areas && areas.length ? dayShading(areas) : null };
     }
 
     /** What ChartFill relies on in the calendar page, so a changed Eyefinity shows up front instead of in a half-done fill. */
@@ -284,6 +314,17 @@ export default defineContentScript({
       // Only the card's provider is on the calendar (checked above), so anything already in that time is theirs.
       const taken = (scheduler.getEvents?.(start, end) ?? []).filter((e) => e.text !== 'New event');
       if (taken.length) throw new Error(`${toEhrTime(want)} is not free on the calendar (something is already there). Nothing was opened.`);
+      // The page's copy can be stale, so ask the server too (the provider was verified above).
+      const providerId = shownResourceId();
+      let saved: Awaited<ReturnType<typeof fetchEvents>>;
+      try {
+        saved = await fetchEvents(day, new Date(y, mo - 1, d + 1));
+      } catch (error) {
+        throw new Error(`Could not check ${toEhrTime(want)} in Eyefinity: ${error instanceof Error ? error.message : String(error)}. Nothing was opened.`);
+      }
+      if (serverClash(saved.filter((e) => String(e.resourceId) === providerId), start, end)) {
+        throw new Error(`${toEhrTime(want)} is not free on the calendar (something is already there). Nothing was opened.`);
+      }
       if ((window as unknown as { isLightboxOpen?: boolean }).isLightboxOpen === true) throw new Error('A dialog is already open. Close it first.');
       // Eyefinity's own way to open Add Appointment for a time (its getAppointmentDetailHandler does the same): no mouse,
       // so a calendar that scrolls or redraws cannot move the slot.
@@ -383,16 +424,10 @@ export default defineContentScript({
         const scheduler = (window as unknown as { scheduler?: SchedulerLike }).scheduler;
         if (!scheduler?.getEvents) throw new Error('The appointment calendar is not loaded on this page.');
 
-        const deps: WaitDeps = {
-          busy: () => inFlight > 0,
-          count: () => scheduler.getEvents().length,
-          sleep,
-          now: () => Date.now(),
-        };
-        // Moves the calendar to other weeks and back, so it must not overlap a slot or visit being opened.
+        // Reads the shown provider's visits, so it must not overlap the provider being switched for a slot or visit.
         const result = await pageLock(async () => {
           const shown = readResource();
-          const read = await collectAppointments(scheduler, from, to, deps, undefined, undefined, !modalOpen());
+          const read = await collectAppointments(fetchEvents, from, to, oneProviderId());
           // A provider switched mid-read would tag one provider's visits as another's, and the sync would remove the first's.
           if (readResource().join('\n') !== shown.join('\n')) throw new Error('The provider in the Resource box changed during the read. Read again.');
           return { ...read, appointments: withProvider(read.appointments, shown), provider: shownProvider(shown) };

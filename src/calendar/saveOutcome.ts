@@ -6,7 +6,6 @@ export interface SaveWatchDeps {
   sleep(ms: number): Promise<void>;
   /** readValidationDialog(document, shown): the Appointment Validation dialog, if it shows. */
   readWarning(): { items: string; schedule: HTMLElement | null } | null;
-  isInsuranceOnly(items: string): boolean;
   /** Is the form that Save was pressed on still showing? */
   stillOpen(): boolean;
   /** Does "Appointment Validation" appear anywhere on the page? */
@@ -17,10 +16,10 @@ export interface SaveWatchDeps {
 
 /**
  * Waits after Save was pressed until the form closes or something needs a person. Eyefinity may stop on its
- * "Appointment Validation" dialog (a visit with no insurance yet). That one warning, and only that, is accepted with
- * "Schedule appointment". Any other warning is left for a person. The appointment form is hidden while the dialog shows,
+ * "Appointment Validation" dialog (a visit with no insurance yet, or any other warning). Every warning is accepted with
+ * "Schedule appointment": the practice wants the visit booked whatever it warns about. The appointment form is hidden while the dialog shows,
  * so the dialog is checked before the form counts as closed. Eyefinity ignores a click made while the dialog is still
- * opening (it animates in), so the click waits until the dialog has been showing for a moment. It is pressed once only: a second click while
+ * opening (it animates in), so the click waits until the dialog has been showing for 2 seconds. It is pressed once only: a second click while
  * the first submit is in flight could save twice.
  */
 export async function watchSave(deps: SaveWatchDeps, timeoutMs = 20_000): Promise<PressSaveResponse> {
@@ -35,10 +34,10 @@ export async function watchSave(deps: SaveWatchDeps, timeoutMs = 20_000): Promis
       closedSince = 0;
       scheduledSince = 0;
       seenSince ||= deps.now();
-      if (!deps.isInsuranceOnly(warning.items) || !warning.schedule) {
+      if (!warning.schedule) {
         return { ok: false, pressed: true, blocked: true, error: `Eyefinity warns: ${warning.items}. Review it in Eyefinity and choose yourself.` };
       }
-      if (deps.now() - seenSince >= 700 && clicks < 1) {
+      if (deps.now() - seenSince >= 2000 && clicks < 1) {
         clicks++;
         warning.schedule.click();
       }

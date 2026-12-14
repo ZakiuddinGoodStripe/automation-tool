@@ -26,13 +26,29 @@ export const EMPTY_RUN_STATE: RunState = { queue: [], busy: null, notes: {}, rep
 /** The queue's id for the automatic calendar sync. Not a request: it never shows as a task. */
 export const SYNC_JOB = 'calendar-sync';
 
+/** A booking's slot, as ChartFill filled it. */
+export type StageSlot = { type: string; provider: string; date: string; startTime: string; endTime: string; notes?: string };
+
 /**
- * How far a booking got, kept across restarts (ids and times only, no patient data). `before` is the patient's
+ * How far a booking got, kept across restarts in storage.local (ids, the slot and times only: no patient data on disk). `before` is the patient's
  * visits on that day before the slot was opened, so the saved one is told apart from any other; `step` says what was
  * last filled, so a run after a dialog closed without Save never opens a second slot on its own.
+ * `slot` is the slot the form was filled for and `request` what is needed to look for that visit (the patient and the
+ * slot), both set when step becomes 'filled': the request may be changed or cancelled in the web app after Save, and the
+ * visit in Eyefinity is then still the one at that slot. `adopt` is a visit already in Eyefinity (booked by phone, or by
+ * another request) that the operator is asked to confirm is this booking; it is reported only while it is still there.
  */
-export type Stage = { before: string[]; step: 'opened' | 'patient' | 'filled'; at: number };
+export type Stage = {
+  before: string[];
+  step: 'opened' | 'patient' | 'filled';
+  at: number;
+  slot?: StageSlot;
+  request?: { id: string; patient: { firstName: string; lastName: string; existingPatientId?: string }; appointment: StageSlot };
+  adopt?: string;
+};
 export const STAGES_KEY = 'chartfill.pendingStages';
+/** Each stage's `request` (it names the patient), kept apart in storage.session: memory only, gone when the browser closes. */
+export const STAGE_REQUESTS_KEY = 'chartfill.stageRequests';
 
 /** The last runs' step-by-step trace, in storage.session (its notes name patients), for finding out why a live run failed. */
 export const RUN_LOG_KEY = 'chartfill.runLog';

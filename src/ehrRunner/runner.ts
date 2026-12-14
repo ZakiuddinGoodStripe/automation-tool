@@ -3,6 +3,7 @@ import type {
   CaptureSchemaResponse,
   ClickNewPatientResponse,
   CloseApptDialogResponse,
+  FillReport,
   ClickSearchResponse,
   OpenSlotResponse,
   OpenVisitResponse,
@@ -29,10 +30,11 @@ import {
   toFormValues,
   toPatientFormValues,
   type PendingRequest,
+  type SavedMatch,
 } from '../appointments/pendingRequests';
 import type { Appointment } from '../appointments/appointments';
 import type { SyncOutcome } from './calendarSync';
-import { EMPTY_RUN_STATE, RUN_LOG_KEY, RUN_STATE_KEY, restoreRunState, STAGES_KEY, SYNC_JOB, type Note, type RunState, type Stage } from './runState';
+import { EMPTY_RUN_STATE, RUN_LOG_KEY, RUN_STATE_KEY, restoreRunState, STAGE_REQUESTS_KEY, STAGES_KEY, SYNC_JOB, type Note, type RunState, type Stage } from './runState';
 
 // The Eyefinity runner, in the background: does each request's Eyefinity task start to finish, one at a time, whether
 // or not the side panel is open. Started by the web app (Create, Confirm) and by the panel's buttons.
@@ -73,6 +75,41 @@ class Stop extends Error {
   }
 }
 const stop = (kind: Note['kind'], text: string) => new Stop({ kind, text });
+
+/** The request with the slot a 'filled' stage was filled for: staff may have changed the slot since, and the visit is still at the old one. */
+const asFilled = (r: PendingRequest, stage: Stage | undefined): PendingRequest => (stage?.step === 'filled' && stage.slot ? { ...r, appointment: stage.slot } : r);
+
+/** What a stage keeps of a request to look for its visit later, even when the request is gone from the list. */
+const snapshotOf = (r: PendingRequest): NonNullable<Stage['request']> => ({
+  id: r.id,
+  patient: { firstName: r.patient.firstName, lastName: r.patient.lastName, existingPatientId: r.patient.existingPatientId },
+  appointment: { ...r.appointment },
+});
+const filledStage = (r: PendingRequest, before: string[], adopt?: string): Stage => ({
+  before,
+  step: 'filled',
+  at: Date.now(),
+  slot: { ...r.appointment },
+  request: snapshotOf(r),
+  ...(adopt ? { adopt } : {}),
+});
+
+/** Which of the form's own fields did not take what the request wants. Save is never pressed over one: a wrong time, length or type would be booked. */
+function unsetField(r: PendingRequest, report: FillReport): string {
+  const want = toFormValues(r);
+  const mins = (hhmm: string) => Number(hhmm.slice(0, 2)) * 60 + Number(hhmm.slice(3, 5));
+  const after = "Set it in Eyefinity and click Save yourself, then press Confirm it's saved.";
+  if (!want['appointment.duration']) {
+    return `Eyefinity has no ${mins(r.appointment.endTime) - mins(r.appointment.startTime)}-minute Duration for ${toEhrTime(r.appointment.startTime)} to ${toEhrTime(r.appointment.endTime)}, so Duration was not set. ${after}`;
+  }
+  for (const [key, title] of [['appointment.type', 'Service type'], ['appointment.duration', 'Duration'], ['appointment.startTime', 'Time']] as const) {
+    const res = report.results.find((x) => x.key === key);
+    if (res ? ['invalid', 'notFound', 'kept'].includes(res.status) : report.notBound.includes(key)) {
+      return `${title} was not set: ${want[key]} was wanted, and Eyefinity shows ${res?.value || 'nothing'}. ${after}`;
+    }
+  }
+  return '';
+}
 
 /** The open Eyefinity tab, brought to the front: a tab in the background has its timers slowed down. */
 /** An Eyefinity tab, counting one still loading its first page (its `url` is empty until then, only `pendingUrl` is set). */
@@ -137,19 +174,30 @@ export function createRunner(deps: SendDeps, runSync: (watching: boolean) => Pro
     const cutoff = Date.now() - STAGE_DAYS * 86_400_000;
     return Object.fromEntries(Object.entries(stored ?? {}).filter(([, s]) => s.at > cutoff));
   }
+  const stageRequests = async () => ((await browser.storage.session.get(STAGE_REQUESTS_KEY))[STAGE_REQUESTS_KEY] ?? {}) as Record<string, NonNullable<Stage['request']>>;
   // One write at a time: each reads all the stages and writes them back, so two at once would lose one of the changes.
   let stageWrites: Promise<unknown> = Promise.resolve();
   function setStage(id: string, stage: Stage | null): Promise<void> {
     const write = stageWrites.then(async () => {
       const next = await stages();
-      if (stage) next[id] = stage;
+      const requests = await stageRequests();
+      // The patient part goes to storage.session only: the stage on disk keeps ids, the slot and times.
+      const { request, ...onDisk } = stage ?? ({} as Partial<Stage>);
+      if (stage) next[id] = onDisk as Stage;
       else delete next[id];
+      if (request) requests[id] = request;
+      else if (!stage || stage.step !== 'filled') delete requests[id];
       await browser.storage.local.set({ [STAGES_KEY]: next });
+      await browser.storage.session.set({ [STAGE_REQUESTS_KEY]: requests });
     });
     stageWrites = write.catch(() => undefined);
     return write;
   }
-  const stageOf = async (id: string) => (await stages())[id];
+  const stageOf = async (id: string): Promise<Stage | undefined> => {
+    const stage = (await stages())[id];
+    const request = stage && (await stageRequests())[id];
+    return stage && request ? { ...stage, request } : stage;
+  };
 
   /** One provider's day, read from the Eyefinity calendar. The provider is picked in the Resource box first. */
   async function readDay(r: PendingRequest, tabId: number): Promise<Appointment[]> {
@@ -203,6 +251,30 @@ export function createRunner(deps: SendDeps, runSync: (watching: boolean) => Pro
       // The visit is saved either way.
     }
   }
+
+  /**
+   * The patient's visits that day before Save, when no stage recorded them (the form was opened by hand, or Fill again
+   * cleared the stage): without them every visit the patient already has would count as the new one.
+   */
+  async function visitsBefore(r: PendingRequest, tabId: number): Promise<string[]> {
+    const known = (await stageOf(r.id))?.before;
+    if (known) return known;
+    try {
+      return patientVisitIds(await readDayAfterSave(r, tabId), r);
+    } catch (err) {
+      throw stop('error', `Could not read ${r.appointment.provider}'s calendar before saving: ${friendly(err)} Nothing was saved. Please close the dialog and press Continue.`);
+    }
+  }
+
+  /** The visit a 'filled' stage is looking for: the one the operator was asked to confirm (while it is still there), else the one that is new. */
+  function savedVisit(day: Appointment[], r: PendingRequest, stage: Stage | undefined): SavedMatch {
+    const adopted = stage?.adopt ? day.find((a) => a.appointmentId === stage.adopt && a.date === r.appointment.date && a.startTime === r.appointment.startTime) : undefined;
+    if (adopted) return { ok: true, appointmentId: adopted.appointmentId, ...(typeof adopted.confirmed === 'boolean' ? { confirmed: adopted.confirmed } : {}) };
+    return findSavedAppointment(day, r, stage?.before);
+  }
+
+  /** The Confirmation Status the calendar showed, in the service's words; nothing when the calendar did not say. */
+  const ehrConfirmation = (confirmed?: boolean) => (confirmed === undefined ? undefined : confirmed ? 'confirmed' : 'not_confirmed');
 
   async function markScheduled(r: PendingRequest, externalAppointmentId: string, confirmation?: 'not_confirmed' | 'confirmed') {
     await step(r.id, 'Marking it done…');
@@ -335,33 +407,44 @@ export function createRunner(deps: SendDeps, runSync: (watching: boolean) => Pro
     const afterPatient = opts.afterPatient || stage?.step === 'patient' || stage?.step === 'filled';
     // Filled before and the dialog is still open: Save may already have gone through. Never press it again from here.
     if (!chained && stage?.step === 'filled' && apptOpen?.open) {
-      const saved = findSavedAppointment(await readDayAfterSave(r, tabId), r, stage.before);
+      const filled = asFilled(r, stage); // the slot as it was filled, whatever the request says now
+      const saved = savedVisit(await readDayAfterSave(filled, tabId), filled, stage);
       if (saved.ok) {
         await closeLeftoverDialog(tabId);
-        return await markScheduled(r, saved.appointmentId);
+        return await markScheduled(filled, saved.appointmentId, ehrConfirmation(saved.confirmed));
       }
       if (saved.reason === 'ambiguous') {
-        throw stop('error', `Two new visits for ${name} on ${dayLabel(r.appointment.date)}. Delete the duplicate in Eyefinity, then try again.`);
+        throw stop('error', `Two new visits for ${name} on ${dayLabel(filled.appointment.date)}. Delete the duplicate in Eyefinity, then try again.`);
       }
       throw stop(
         'refill',
-        `Not on ${r.appointment.provider}'s calendar yet, and the appointment form is still open. Click Save in Eyefinity yourself, then press Confirm it's saved. Not saved and you want ChartFill to fill it again? Fill again.`,
+        `Not on ${filled.appointment.provider}'s calendar yet, and the appointment form is still open. Click Save in Eyefinity yourself, then press Confirm it's saved. Not saved and you want ChartFill to fill it again? Fill again.`,
       );
     }
     // No patient or appointment form open: the visit is either saved already, or the slot has not been opened yet.
     if (!captured.ok || (captured.request.formType !== 'newPatientForm' && captured.request.formType !== 'newAppointmentForm') || (apptOpen && !apptOpen.open)) {
       if (chained) throw stop('error', 'A dialog opened that ChartFill cannot fill. Close it, then press Continue.');
-      const day = await readDay(r, tabId);
-      const saved = findSavedAppointment(day, r, stage?.before);
-      if (saved.ok) return await markScheduled(r, saved.appointmentId);
+      const filled = asFilled(r, stage); // the slot as it was filled, whatever the request says now
+      const day = await readDay(filled, tabId);
+      const saved = savedVisit(day, filled, stage);
+      // Nothing recorded about this booking, yet the patient has a visit at this time: it may have been booked by phone or
+      // for another request, so it is reported only when the operator presses Confirm it's saved.
+      if (saved.ok && !stage) {
+        await setStage(r.id, filledStage(r, [], saved.appointmentId));
+        throw stop(
+          'info',
+          `Eyefinity already has ${name} at ${toEhrTime(r.appointment.startTime)} on ${dayLabel(r.appointment.date)}. If that is this booking, press Confirm it's saved; if not, delete or move it in Eyefinity first.`,
+        );
+      }
+      if (saved.ok) return await markScheduled(filled, saved.appointmentId, ehrConfirmation(saved.confirmed));
       if (saved.reason === 'ambiguous') {
-        throw stop('error', `Two new visits for ${name} on ${dayLabel(r.appointment.date)}. Delete the duplicate in Eyefinity, then try again.`);
+        throw stop('error', `Two new visits for ${name} on ${dayLabel(filled.appointment.date)}. Delete the duplicate in Eyefinity, then try again.`);
       }
       // Filled before, yet nothing saved: never open a second slot on its own (that is how double bookings start).
       if (stage?.step === 'filled') {
         throw stop(
           'refill',
-          `Not on ${r.appointment.provider}'s calendar for ${dayLabel(r.appointment.date)}. Saved at another time? Move it to ${toEhrTime(r.appointment.startTime)}, then Confirm it's saved. Not saved? Fill again.`,
+          `Not on ${filled.appointment.provider}'s calendar for ${dayLabel(filled.appointment.date)}. Saved at another time? Move it to ${toEhrTime(filled.appointment.startTime)}, then Confirm it's saved. Not saved? Fill again.`,
         );
       }
       // Not saved: note the patient's visits that day, then open the slot the way the operator would (nothing is saved).
@@ -394,7 +477,7 @@ export function createRunner(deps: SendDeps, runSync: (watching: boolean) => Pro
       })) as ApplyFillResponse;
       if (!filled.ok) throw stop('error', filled.error);
       await save({ reports: { ...state.reports, [r.id]: filled.report } });
-      await setStage(r.id, { before: (await stageOf(r.id))?.before ?? [], step: 'patient', at: Date.now() });
+      await setStage(r.id, { before: await visitsBefore(r, tabId), step: 'patient', at: Date.now() });
       await step(r.id, 'Saving the new patient…');
       const savedPatient = (await browser.tabs.sendMessage(tabId, { type: 'PRESS_SAVE', form: 'patient' })) as PressSaveResponse;
       if (savedPatient.ok) return await fill(r, { afterPatient: true });
@@ -470,7 +553,11 @@ export function createRunner(deps: SendDeps, runSync: (watching: boolean) => Pro
       if (!searched.ok) throw stop('error', searched.error);
     }
     if (!waiting) {
-      await setStage(r.id, { before: (await stageOf(r.id))?.before ?? [], step: 'filled', at: Date.now() });
+      await setStage(r.id, filledStage(r, await visitsBefore(r, tabId)));
+      // A field that did not take its value is never saved over. The stage is already 'filled', so the visit the operator
+      // saves by hand is found, and no second slot is opened.
+      const unset = unsetField(r, applied.report);
+      if (unset) throw stop('error', unset);
       return await saveVisit(tabId, r, verified);
     }
     throw stop(
@@ -530,7 +617,7 @@ export function createRunner(deps: SendDeps, runSync: (watching: boolean) => Pro
     const day = await readDay(r, tabId);
     if (taskKind(r) === 'move_in_ehr') {
       const moved = findMovedAppointment(day, r);
-      if (moved.ok) return await markScheduled(r, moved.appointmentId);
+      if (moved.ok) return await markScheduled(r, moved.appointmentId, ehrConfirmation(moved.confirmed));
       throw stop(
         moved.reason === 'ambiguous' ? 'error' : 'info',
         moved.reason === 'ambiguous'
@@ -573,12 +660,35 @@ export function createRunner(deps: SendDeps, runSync: (watching: boolean) => Pro
     }
   }
 
+  /**
+   * The request is gone from the list. Nothing to do for it, unless ChartFill already pressed Save: that visit stays in
+   * Eyefinity, so it is reported with the request as it was, and the service turns a request cancelled meanwhile into a
+   * cancel task for the desk. A visit that is not on the calendar needs nothing: the stage is forgotten.
+   */
+  async function reportGone(id: string): Promise<boolean> {
+    const stage = await stageOf(id);
+    if (stage?.step !== 'filled' || !stage.request) return true;
+    const r = stage.request as unknown as PendingRequest; // the patient's name and the slot: all that finding the visit uses
+    try {
+      const tabId = await eyefinityTabId();
+      const saved = savedVisit(await readDay(r, tabId), r, stage);
+      if (saved.ok) await markScheduled(r, saved.appointmentId, ehrConfirmation(saved.confirmed));
+      else if (saved.reason === 'ambiguous') {
+        throw stop('error', `Two new visits for ${r.patient.firstName} ${r.patient.lastName} on ${dayLabel(r.appointment.date)}. Delete the duplicate in Eyefinity, then try again.`);
+      } else await setStage(id, null);
+      return true;
+    } catch (err) {
+      await setNote(id, err instanceof Stop ? err.note : { kind: 'error', text: friendly(err) });
+      return false;
+    }
+  }
+
   /** Runs one request's task; true when it is done in Eyefinity and reported. */
   async function runTask(id: string): Promise<boolean> {
     await setNote(id, null);
     await step(id, 'Getting the booking…');
     const r = (await listPendingRequests(deps)).find((x) => x.id === id);
-    if (!r) return true; // nothing left to do in the EHR for it
+    if (!r) return await reportGone(id);
     const opts = runOpts.get(id) ?? {};
     runOpts.delete(id);
     try {
@@ -704,9 +814,13 @@ export function createRunner(deps: SendDeps, runSync: (watching: boolean) => Pro
           const closed = (await browser.tabs.sendMessage(tabId, { type: 'CLOSE_APPT_DIALOG' })) as CloseApptDialogResponse | undefined;
           if (!closed) return await setNote(id, { kind: 'error', text: 'Reload the Eyefinity page (F5), then try again.' });
           if (!closed.ok) return await setNote(id, { kind: 'error', text: closed.error });
-          const saved = findSavedAppointment(await readDay(r, tabId), r, stage?.before);
+          const filled = asFilled(r, stage);
+          const day = await readDay(filled, tabId);
+          const saved = savedVisit(day, filled, stage);
           if (saved.ok) {
-            await setStage(id, { before: stage?.before ?? [], step: 'filled', at: Date.now() });
+            // With no recorded `before`, the patient's other visits that day are what was there before this one.
+            const before = stage?.before ?? patientVisitIds(day, filled).filter((v) => v !== saved.appointmentId);
+            await setStage(id, { ...filledStage(filled, before), ...(stage?.adopt ? { adopt: stage.adopt } : {}) });
             return await setNote(id, { kind: 'info', text: "This visit is saved in Eyefinity, so it was not stopped. Press Confirm it's saved." });
           }
           if (saved.reason === 'ambiguous') {

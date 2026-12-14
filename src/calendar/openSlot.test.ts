@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { dayShading, highlightStart, providerProblem } from './openSlot';
+import { dayShading, highlightStart, providerProblem, serverClash } from './openSlot';
 
 describe('openSlot helpers', () => {
   it('reads the start of the hover highlight in 24-hour time', () => {
@@ -61,5 +61,23 @@ describe('dayShading', () => {
   });
   it('leaves unshaded time out', () => {
     expect(dayShading([{ css: 'dhx_marked_timespan available_section', start: 540, end: 600 }])).toEqual([{ kind: 'open', startTime: '09:00', endTime: '10:00' }]);
+  });
+});
+
+describe('serverClash', () => {
+  const at = (h: number, m: number) => new Date(2026, 11, 15, h, m);
+  const ev = (sh: number, sm: number, eh: number, em: number) => ({ start_date: at(sh, sm), end_date: at(eh, em) });
+
+  it('is a clash when a visit overlaps the slot', () => {
+    expect(serverClash([ev(9, 10, 9, 30)], at(9, 0), at(9, 20))).toBe(true);
+    expect(serverClash([ev(8, 50, 9, 5)], at(9, 0), at(9, 20))).toBe(true);
+    expect(serverClash([ev(8, 0, 10, 0)], at(9, 0), at(9, 20))).toBe(true);
+  });
+  it('is not a clash for a visit ending exactly at the start or starting exactly at the end', () => {
+    expect(serverClash([ev(8, 40, 9, 0)], at(9, 0), at(9, 20))).toBe(false);
+    expect(serverClash([ev(9, 20, 9, 40)], at(9, 0), at(9, 20))).toBe(false);
+  });
+  it('is not a clash with nothing there', () => {
+    expect(serverClash([], at(9, 0), at(9, 20))).toBe(false);
   });
 });

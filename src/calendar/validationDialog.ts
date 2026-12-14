@@ -1,7 +1,7 @@
 /**
  * Eyefinity's "Appointment Validation" dialog: after Save it lists what the visit lacks and asks "Go back and edit
  * appointment" or "Schedule appointment". The desk books before the insurance card arrives, so "No Insurance has been
- * entered" is expected and is accepted. Any other warning is left for a person.
+ * entered" is expected. ChartFill presses "Schedule appointment" on every warning (saveOutcome.ts).
  */
 export interface ValidationDialog {
   /** The warnings, without the dialog's title, lead-in and button labels. */

@@ -15,7 +15,6 @@ function page(opts: { jump?: number } = {}) {
       hooks.onSleep?.(sleeps);
     },
     readWarning: () => state.warning,
-    isInsuranceOnly: (items) => /No Insurance/i.test(items) && !/;/.test(items),
     stillOpen: () => state.open,
     validationTextShown: () => state.validationText,
     pageErrors: () => '',
@@ -43,11 +42,29 @@ describe('watchSave', () => {
     expect((r as { blocked?: boolean }).blocked).toBeUndefined();
   });
 
-  it('blocks on a warning a person must answer', async () => {
+  it('blocks when the warning has no Schedule appointment button to press', async () => {
     const p = page();
     p.state.warning = { items: 'Provider unavailable', schedule: null };
     const r = await watchSave(p.deps);
     expect(r).toMatchObject({ ok: false, pressed: true, blocked: true, error: expect.stringContaining('Eyefinity warns') });
+  });
+
+  it('presses Schedule appointment on any warning, not only the missing insurance', async () => {
+    const p = page();
+    const schedule = { click: () => { p.state.clicks++; p.state.warning = null; p.state.open = false; } } as unknown as HTMLElement;
+    p.state.warning = { items: 'Provider is not available. Appointment is outside the template.', schedule };
+    expect(await watchSave(p.deps)).toEqual({ ok: true });
+    expect(p.state.clicks).toBe(1);
+  });
+
+  it('waits 2 seconds after the dialog shows before pressing Schedule appointment', async () => {
+    const p = page();
+    let clickedAt = -1;
+    const schedule = { click: () => { clickedAt = p.deps.now(); p.state.warning = null; p.state.open = false; } } as unknown as HTMLElement;
+    p.state.warning = { items: 'No Insurance has been entered', schedule };
+    await watchSave(p.deps);
+    expect(clickedAt).toBeGreaterThanOrEqual(2000);
+    expect(clickedAt).toBeLessThan(2400);
   });
 
   it('accepts an insurance-only warning with Schedule, once', async () => {

@@ -121,6 +121,11 @@ describe('findMovedAppointment and stillBooked', () => {
     // Eyefinity gave the moved visit a new id: still found by patient and time.
     expect(findMovedAppointment([cal({ appointmentId: 'E9', startTime: '11:00' })], moved)).toEqual({ ok: true, appointmentId: 'E9' });
   });
+  it('carries the Confirmation Status the calendar shows, when it shows one', () => {
+    expect(findSavedAppointment([cal({ confirmed: true })], req)).toEqual({ ok: true, appointmentId: 'E1', confirmed: true });
+    expect(findSavedAppointment([cal({ confirmed: false })], req)).toEqual({ ok: true, appointmentId: 'E1', confirmed: false });
+    expect(findMovedAppointment([cal({ startTime: '11:00', confirmed: true })], moved)).toEqual({ ok: true, appointmentId: 'E1', confirmed: true });
+  });
   it('sees a cancelled visit as gone', () => {
     const cancel: PendingRequest = { ...req, status: 'cancel_in_ehr', externalAppointmentId: 'E1' };
     expect(stillBooked([cal({})], cancel)).toBe(true);

@@ -17,6 +17,11 @@ export function slotStart(hhmm: string): string {
   return `${String(h).padStart(2, '0')}:${String(m - (m % 5)).padStart(2, '0')}`;
 }
 
+/** Whether any visit the server sent overlaps [start, end). A visit ending exactly at start, or starting exactly at end, is not a clash. */
+export function serverClash(events: { start_date: Date; end_date: Date }[], start: Date, end: Date): boolean {
+  return events.some((e) => e.start_date < end && e.end_date > start);
+}
+
 const norm = (s: string) => s.replace(/\s+/g, ' ').trim().toLowerCase();
 
 /**

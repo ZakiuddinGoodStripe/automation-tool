@@ -2,7 +2,7 @@ import { formRegistry } from '../src/forms/registry';
 import { detectForm } from '../src/forms/detectForm';
 import { captureSchema } from '../src/capture/captureSchema';
 import { bindSpecs } from '../src/capture/bindFields';
-import { isInsuranceOnly, readValidationDialog } from '../src/calendar/validationDialog';
+import { readValidationDialog } from '../src/calendar/validationDialog';
 import { watchSave } from '../src/calendar/saveOutcome';
 import { sleep, useSleeper } from '../src/timing/sleep';
 import { buildRequest, extractContext } from '../src/capture/buildRequest';
@@ -323,7 +323,6 @@ export default defineContentScript({
         now: () => Date.now(),
         sleep,
         readWarning: () => readValidationDialog(document, shown),
-        isInsuranceOnly,
         stillOpen,
         validationTextShown: () => /Appointment Validation/i.test(document.body.innerText),
         pageErrors: () =>

@@ -360,6 +360,18 @@ export const isPressSaveRequest = (m: unknown): m is PressSaveRequest => {
 };
 
 /**
+ * Runner -> Eyefinity tab: press "Schedule appointment" on the Appointment Validation dialog once more, when the first
+ * press was ignored and the calendar shows no visit. Does not press Save. Answered with a PressSaveResponse.
+ */
+export interface PressScheduleRequest {
+  type: 'PRESS_SCHEDULE';
+}
+export const isPressScheduleRequest = (m: unknown): m is PressScheduleRequest => {
+  const r = m as Record<string, unknown> | null;
+  return typeof r === 'object' && r !== null && r.type === 'PRESS_SCHEDULE';
+};
+
+/**
  * Side panel (through the runner) -> Eyefinity tab: close the Add Appointment dialog without saving, by pressing its own
  * Cancel once. `wasOpen` is false when the dialog was not showing. Never picks between several possible buttons.
  */

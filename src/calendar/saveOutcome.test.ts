@@ -58,13 +58,22 @@ describe('watchSave', () => {
     expect(p.state.clicks).toBe(1);
   });
 
-  it('presses Schedule appointment once even while the dialog stays', async () => {
+  it('presses Schedule appointment once even while the dialog stays, and leaves it to the calendar (not blocked)', async () => {
+    // Eyefinity can save the visit yet keep its Appointment Validation dialog showing: the runner must still read the calendar.
     const p = page();
     const schedule = { click: () => { p.state.clicks++; } } as unknown as HTMLElement;
     p.state.warning = { items: 'No Insurance has been entered', schedule };
     p.state.validationText = true;
     const r = await watchSave(p.deps);
     expect(p.state.clicks).toBe(1);
-    expect(r).toMatchObject({ ok: false, blocked: true, error: expect.stringContaining('Appointment Validation') });
+    expect(r).toMatchObject({ ok: false, pressed: true, error: expect.stringContaining('Appointment Validation') });
+    expect((r as { blocked?: boolean }).blocked).toBeUndefined();
+  });
+
+  it('blocks when the validation dialog shows but Schedule was never pressed', async () => {
+    const p = page();
+    p.state.validationText = true;
+    const r = await watchSave(p.deps);
+    expect(r).toMatchObject({ ok: false, pressed: true, blocked: true });
   });
 });

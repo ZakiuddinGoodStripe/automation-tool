@@ -213,7 +213,8 @@ export function createRunner(deps: SendDeps, runSync: (watching: boolean) => Pro
   /**
    * The appointment form is complete: tick the Confirmation Status, press Eyefinity's Save once, then find the saved
    * visit on the calendar and report its id. Save is never pressed again from here: if the visit does not show up, the
-   * note says so and the "filled" stage stops a second slot from being opened.
+   * note says so and the "filled" stage stops a second slot from being opened. Schedule appointment (on Eyefinity's
+   * validation dialog) may be pressed a second time, only after the calendar showed no visit.
    */
   async function saveVisit(tabId: number, r: PendingRequest, verified: string) {
     const label = toConfirmationLabel(r);
@@ -226,10 +227,23 @@ export function createRunner(deps: SendDeps, runSync: (watching: boolean) => Pro
     // the visit (Eyefinity can leave its dialog showing), so the calendar decides.
     if (!saved.ok && (!saved.pressed || saved.blocked)) throw stop('error', `${saved.error} Then press Confirm it's saved.`);
     const before = (await stageOf(r.id))?.before;
-    const { hit, lastError } = await pollCalendar(r, tabId, (day) => {
+    const matcher = (day: Parameters<typeof findSavedAppointment>[0]) => {
       const found = findSavedAppointment(day, r, before);
       return found.ok || found.reason === 'ambiguous' ? found : undefined;
-    });
+    };
+    let { hit, lastError } = await pollCalendar(r, tabId, matcher);
+    let lastSave = saved;
+    // Eyefinity can ignore the one Schedule appointment click and leave its validation dialog up. The calendar showed no
+    // visit, so nothing was booked: press Schedule appointment one more time, then look again. Only when the calendar was
+    // really read (no lastError): an unread calendar proves nothing, and a second press could book twice.
+    if (!hit && !lastError && !saved.ok) {
+      await step(r.id, 'Pressing Schedule appointment again…');
+      const again = (await browser.tabs.sendMessage(tabId, { type: 'PRESS_SCHEDULE' })) as PressSaveResponse | undefined;
+      if (!again || (!again.ok && !again.pressed)) throw stop('error', `${saved.error} Then press Confirm it's saved.`);
+      if (!again.ok && again.blocked) throw stop('error', `${again.error} Then press Confirm it's saved.`);
+      lastSave = again;
+      ({ hit, lastError } = await pollCalendar(r, tabId, matcher));
+    }
     if (hit?.ok) {
       await closeLeftoverDialog(tabId);
       return await markScheduled(r, hit.appointmentId, label === 'Confirmed' ? 'confirmed' : 'not_confirmed');
@@ -237,7 +251,7 @@ export function createRunner(deps: SendDeps, runSync: (watching: boolean) => Pro
     if (hit) {
       throw stop('error', `Two new visits for ${r.patient.firstName} ${r.patient.lastName} on ${dayLabel(r.appointment.date)}. Delete the duplicate in Eyefinity, then press Confirm it's saved.`);
     }
-    if (!saved.ok) throw stop('error', `${saved.error} Then press Confirm it's saved.`);
+    if (!lastSave.ok) throw stop('error', `${lastSave.error} Then press Confirm it's saved.`);
     throw stop('info', `Saved, but not on ${r.appointment.provider}'s calendar yet. Press Confirm it's saved in a moment.${lastError ? ` The last calendar read failed: ${lastError}` : ''}`);
   }
 

@@ -27,6 +27,7 @@ import {
   isVerifyEhrPatientRequest,
   isSetConfirmationRequest,
   isPressSaveRequest,
+  isPressScheduleRequest,
   isOpenVisitRequest,
   isCloseApptDialogRequest,
   type CloseApptDialogResponse,
@@ -318,6 +319,22 @@ export default defineContentScript({
         return undefined;
       }
 
+      const saveWatchDeps = (stillOpen: () => boolean) => ({
+        now: () => Date.now(),
+        sleep,
+        readWarning: () => readValidationDialog(document, shown),
+        isInsuranceOnly,
+        stillOpen,
+        validationTextShown: () => /Appointment Validation/i.test(document.body.innerText),
+        pageErrors: () =>
+          [...document.querySelectorAll<HTMLElement>('#addApptModal .field-validation-error, #addApptModal .text-danger, #addApptModal .alert, .bootbox .modal-body, .toast-message')]
+            .filter(shown)
+            .map((e) => (e.textContent ?? '').replace(/\s+/g, ' ').trim())
+            .filter(Boolean)
+            .slice(0, 3)
+            .join(' '),
+      });
+
       // Presses Eyefinity's own Save on the showing form, once, then waits for that form to close. A form that stays open
       // (a required field, a warning) is reported with the page's message; Save is never pressed a second time.
       if (isPressSaveRequest(message)) {
@@ -330,23 +347,19 @@ export default defineContentScript({
           }
           const stillOpen = message.form === 'patient' ? patientShown : apptShown;
           buttons[0]!.click();
-          sendResponse(
-            await watchSave({
-              now: () => Date.now(),
-              sleep,
-              readWarning: () => readValidationDialog(document, shown),
-              isInsuranceOnly,
-              stillOpen,
-              validationTextShown: () => /Appointment Validation/i.test(document.body.innerText),
-              pageErrors: () =>
-                [...document.querySelectorAll<HTMLElement>('#addApptModal .field-validation-error, #addApptModal .text-danger, #addApptModal .alert, .bootbox .modal-body, .toast-message')]
-                  .filter(shown)
-                  .map((e) => (e.textContent ?? '').replace(/\s+/g, ' ').trim())
-                  .filter(Boolean)
-                  .slice(0, 3)
-                  .join(' '),
-            }),
-          );
+          sendResponse(await watchSave(saveWatchDeps(stillOpen)));
+        })();
+        return true;
+      }
+
+      // Presses "Schedule appointment" once more on the Appointment Validation dialog, without pressing Save. The runner asks
+      // only after the calendar showed no visit.
+      if (isPressScheduleRequest(message)) {
+        void (async () => {
+          if (!readValidationDialog(document, shown)) {
+            return sendResponse({ ok: false, pressed: false, error: 'Eyefinity is not showing its Appointment Validation dialog.' } satisfies PressSaveResponse);
+          }
+          sendResponse(await watchSave(saveWatchDeps(apptShown)));
         })();
         return true;
       }

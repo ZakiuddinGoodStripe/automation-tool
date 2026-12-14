@@ -229,6 +229,7 @@ describe('runner save, the calendar decides', () => {
   let local: Record<string, unknown>;
   let sent: string[];
   let saveReply: unknown;
+  let scheduleReply: unknown;
   let slotOpen: boolean;
   let readDay: (n: number) => unknown;
   let reads: number;
@@ -256,6 +257,7 @@ describe('runner save, the calendar decides', () => {
     local = {};
     sent = [];
     saveReply = { ok: true };
+    scheduleReply = { ok: true };
     slotOpen = true;
     reads = 0;
     readDay = found;
@@ -283,6 +285,7 @@ describe('runner save, the calendar decides', () => {
             case 'APPLY_FILL': return { ok: true, report: { results: [], noData: [], notBound: [], labels: {} } };
             case 'SET_CONFIRMATION': return { ok: true };
             case 'PRESS_SAVE': return saveReply;
+            case 'PRESS_SCHEDULE': return scheduleReply;
             case 'READ_DAY': return readDay(++reads);
             case 'CLOSE_APPT_DIALOG': return { ok: true, wasOpen: true };
           }
@@ -302,6 +305,47 @@ describe('runner save, the calendar decides', () => {
     expect(markRequestScheduled).toHaveBeenCalledTimes(1);
     expect(sent).toContain('CLOSE_APPT_DIALOG');
     expect(stored().notes.r1).toBeUndefined();
+  });
+
+  it('presses Schedule appointment once more when the dialog stayed and the calendar shows no visit, then finds the visit', async () => {
+    saveReply = { ok: false, pressed: true, error: 'Save was pressed but Eyefinity is still showing its Appointment Validation dialog.' };
+    readDay = () => (sent.includes('PRESS_SCHEDULE') ? found() : { ok: true, appointments: [], areas: null });
+    await run();
+    expect(sent.filter((t) => t === 'PRESS_SCHEDULE')).toHaveLength(1);
+    expect(sent.filter((t) => t === 'PRESS_SAVE')).toHaveLength(1);
+    expect(markRequestScheduled).toHaveBeenCalledTimes(1);
+    expect(sent).toContain('CLOSE_APPT_DIALOG');
+    expect(stored().notes.r1).toBeUndefined();
+  });
+
+  it('stops with the original error, and reads the calendar no more, when the dialog is gone at the retry', async () => {
+    saveReply = { ok: false, pressed: true, error: 'Save was pressed but Eyefinity is still showing its Appointment Validation dialog.' };
+    scheduleReply = { ok: false, pressed: false, error: 'Eyefinity is not showing its Appointment Validation dialog.' };
+    let readsAfter = 0;
+    readDay = () => {
+      if (sent.includes('PRESS_SCHEDULE')) readsAfter++;
+      return { ok: true, appointments: [], areas: null };
+    };
+    await run();
+    expect(sent.filter((t) => t === 'PRESS_SCHEDULE')).toHaveLength(1);
+    expect(readsAfter).toBe(0);
+    expect(markRequestScheduled).not.toHaveBeenCalled();
+    expect(stored().notes.r1).toMatchObject({ kind: 'error', text: expect.stringContaining('still showing its Appointment Validation dialog') });
+  });
+
+  it('never presses Schedule appointment again when no calendar read worked (the visit may be saved)', async () => {
+    saveReply = { ok: false, pressed: true, error: 'Save was pressed but Eyefinity is still showing its Appointment Validation dialog.' };
+    readDay = () => ({ ok: false, error: 'The calendar is not loaded.' });
+    await run();
+    expect(sent).not.toContain('PRESS_SCHEDULE');
+    expect(markRequestScheduled).not.toHaveBeenCalled();
+    expect(stored().notes.r1).toMatchObject({ kind: 'error' });
+  });
+
+  it('never presses Schedule appointment when Save worked', async () => {
+    await run();
+    expect(sent).not.toContain('PRESS_SCHEDULE');
+    expect(markRequestScheduled).toHaveBeenCalledTimes(1);
   });
 
   it('retries a calendar read that fails', async () => {
@@ -409,6 +453,7 @@ describe('runner save, edge cases', () => {
             case 'APPLY_FILL': return { ok: true, report: { results: [], noData: [], notBound: [], labels: {} } };
             case 'SET_CONFIRMATION': return confirmationOk ? { ok: true } : { ok: false, error: 'No confirmation box.' };
             case 'PRESS_SAVE': return stillOpen;
+            case 'PRESS_SCHEDULE': return { ok: false, pressed: false, error: 'Eyefinity is not showing its Appointment Validation dialog.' };
             case 'READ_DAY': return { ok: true, appointments: [], areas: null };
             case 'CLOSE_APPT_DIALOG': return { ok: true, wasOpen: true };
           }

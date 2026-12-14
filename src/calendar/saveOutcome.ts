@@ -62,7 +62,9 @@ export async function watchSave(deps: SaveWatchDeps, timeoutMs = 20_000): Promis
     return {
       ok: false,
       pressed: true,
-      blocked: true,
+      // After Schedule appointment was pressed, Eyefinity may have saved the visit yet left its dialog showing: not
+      // blocked, so the runner reads the calendar and only stops if the visit is not there.
+      ...(clicks === 0 && { blocked: true }),
       error: `Eyefinity is still showing its Appointment Validation dialog after ChartFill pressed Schedule appointment ${clicks} time${clicks === 1 ? '' : 's'}. Press it yourself.`,
     };
   }

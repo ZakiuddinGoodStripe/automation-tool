@@ -23,6 +23,8 @@ export interface RawEvent {
 
 export interface SchedulerLike {
   getEvents(): RawEvent[];
+  /** Empties the page's events and its record of loaded weeks, so each week is fetched again when viewed. */
+  clearAll(): void;
   getState(): { date: Date; mode: string; min_date: Date; max_date: Date };
   setCurrentView(date: Date, mode: string): void;
 }
@@ -293,8 +295,14 @@ export async function collectAppointments(
   options?: WaitOptions,
   /** Called while each week is shown and loaded, before the next one (to read what only the page shows). */
   onWeek?: () => void,
+  /**
+   * Fetch every week again. Eyefinity keeps a week once loaded and never fetches it again, so without this a visit
+   * deleted since (a cancel in Eyefinity deletes it) is still read as booked. Never while an Eyefinity dialog is open.
+   */
+  fresh = false,
 ): Promise<CollectResult> {
   const original = scheduler.getState();
+  if (fresh) scheduler.clearAll();
   const originalDate = new Date(original.date);
   const originalMode = original.mode;
   const byId = new Map<string, RawEvent>();

@@ -115,6 +115,7 @@ function fakeScheduler(weeks: Record<string, RawEvent[]>) {
   const views: string[] = [];
   const scheduler: SchedulerLike = {
     getEvents: () => loaded,
+    clearAll: () => void loaded.splice(0),
     getState: () => state,
     setCurrentView(date, mode) {
       const min = sunday(date);
@@ -159,6 +160,20 @@ describe('collectAppointments', () => {
       { timeoutMs: 500 },
     );
     expect(result.incompleteWeeks).toEqual(['2026-11-01']);
+  });
+
+  it('a fresh read drops a visit deleted in Eyefinity after its week was loaded', async () => {
+    // Eyefinity keeps a loaded week and does not fetch it again: a visit deleted since stays in the page's memory.
+    const kept = event({ id: 1, start_date: new Date(2026, 10, 3, 9, 0), end_date: new Date(2026, 10, 3, 9, 20) });
+    const deleted = event({ id: 2, start_date: new Date(2026, 10, 3, 13, 10), end_date: new Date(2026, 10, 3, 13, 30) });
+    const weeks: Record<string, RawEvent[]> = { '11/1': [kept, deleted] };
+    const { scheduler } = fakeScheduler(weeks);
+    const day = new Date(2026, 10, 3);
+    await collectAppointments(scheduler, day, day, idle());
+    weeks['11/1'] = [kept]; // deleted in Eyefinity
+
+    expect((await collectAppointments(scheduler, day, day, idle())).appointments.map((a) => a.appointmentId)).toEqual(['1', '2']); // the stale cache
+    expect((await collectAppointments(scheduler, day, day, idle(), undefined, undefined, true)).appointments.map((a) => a.appointmentId)).toEqual(['1']);
   });
 });
 

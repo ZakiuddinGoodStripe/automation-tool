@@ -217,6 +217,7 @@ export default defineContentScript({
         () => {
           areas = readAreas(date);
         },
+        !modalOpen(),
       );
       if (result.incompleteWeeks.length) throw new Error('The calendar did not finish loading that week. Try again.');
       // How the calendar shades that day (open, exception, closed). Null when it drew no areas (then nothing is judged by them).
@@ -391,7 +392,7 @@ export default defineContentScript({
         // Moves the calendar to other weeks and back, so it must not overlap a slot or visit being opened.
         const result = await pageLock(async () => {
           const shown = readResource();
-          const read = await collectAppointments(scheduler, from, to, deps);
+          const read = await collectAppointments(scheduler, from, to, deps, undefined, undefined, !modalOpen());
           // A provider switched mid-read would tag one provider's visits as another's, and the sync would remove the first's.
           if (readResource().join('\n') !== shown.join('\n')) throw new Error('The provider in the Resource box changed during the read. Read again.');
           return { ...read, appointments: withProvider(read.appointments, shown), provider: shownProvider(shown) };

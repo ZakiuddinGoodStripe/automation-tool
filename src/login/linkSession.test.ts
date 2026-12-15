@@ -3,17 +3,24 @@ import { linkSession, linkStatus, unlinkSession, type LinkDeps } from './linkSes
 import { isLinkSessionRequest } from '../messages';
 import { EMPTY_CONNECTION, type ConnectionState } from './keepConnected';
 
-function make(token: string | null = null, signOut: () => Promise<void> = async () => undefined) {
+function make(token: string | null = null, signOut: () => Promise<void> = async () => undefined, signOutEyefinity: () => Promise<void> = async () => undefined) {
   const store = { token, connection: null as unknown };
   const calls: string[] = [];
   const deps: LinkDeps = {
-    setToken: async (t) => void (store.token = t),
+    setToken: async (t) => {
+      calls.push(t === null ? 'setToken(null)' : 'setToken');
+      store.token = t;
+    },
     getToken: async () => store.token,
     readConnection: async () => (store.connection as ConnectionState | null) ?? EMPTY_CONNECTION,
     writeConnection: async (s) => void (store.connection = s),
     armLogin: vi.fn(async () => void calls.push('arm')),
     heal: vi.fn(() => void calls.push('heal')),
     enqueueSync: vi.fn(() => void calls.push('sync')),
+    signOutEyefinity: vi.fn(async () => {
+      calls.push('signOutEyefinity');
+      await signOutEyefinity();
+    }),
     signOut: vi.fn(async () => {
       calls.push('signOut');
       await signOut();
@@ -28,7 +35,40 @@ describe('linkSession', () => {
     expect(await linkSession('tok', true, deps)).toEqual({ ok: true });
     expect(store.token).toBe('tok');
     expect(store.connection).toEqual({ connected: true, signInTries: 0 });
-    expect(calls).toEqual(['arm', 'heal', 'sync']);
+    expect(calls).toEqual(['signOutEyefinity', 'setToken', 'arm', 'heal', 'sync']);
+  });
+
+  it('signs Eyefinity out before it stores the new token', async () => {
+    const { deps, calls } = make();
+    await linkSession('tok', true, deps);
+    expect(calls.indexOf('signOutEyefinity')).toBeLessThan(calls.indexOf('setToken'));
+  });
+
+  it('when Eyefinity cannot be signed out, drops the link and does not arm or heal', async () => {
+    const { deps, store, calls } = make('old', undefined, async () => {
+      throw new Error('boom');
+    });
+    store.connection = { connected: true, signInTries: 2 };
+    expect(await linkSession('tok', true, deps)).toEqual({ ok: false, error: 'Could not sign out of Eyefinity.' });
+    expect(store.token).toBeNull();
+    expect(store.connection).toEqual({ connected: false, signInTries: 0 });
+    expect(deps.armLogin).not.toHaveBeenCalled();
+    expect(deps.heal).not.toHaveBeenCalled();
+    expect(calls).not.toContain('setToken');
+  });
+
+  it('replacing a link signs the previous session out of the service first', async () => {
+    const { deps, calls } = make('old');
+    await linkSession('tok', true, deps);
+    expect(calls).toEqual(['signOut', 'signOutEyefinity', 'setToken', 'arm', 'heal', 'sync']);
+  });
+
+  it('still links when the previous session cannot be signed out', async () => {
+    const { deps, store } = make('old', async () => {
+      throw new Error('offline');
+    });
+    expect(await linkSession('tok', true, deps)).toEqual({ ok: true });
+    expect(store.token).toBe('tok');
   });
 
   it('linking again keeps the sign-in tries', async () => {
@@ -45,6 +85,7 @@ describe('linkSession', () => {
     expect(store.connection).toBeNull();
     expect(deps.heal).not.toHaveBeenCalled();
     expect(deps.enqueueSync).not.toHaveBeenCalled();
+    expect(deps.signOutEyefinity).not.toHaveBeenCalled();
   });
 
   it('only accepts a non-empty token of at most 200 characters', () => {
@@ -69,7 +110,7 @@ describe('unlinkSession', () => {
   it('logs out, clears the token and stops healing', async () => {
     const { deps, store, calls } = make('tok');
     expect(await unlinkSession(true, deps)).toEqual({ ok: true });
-    expect(calls).toEqual(['signOut']);
+    expect(calls).toEqual(['signOut', 'signOutEyefinity', 'setToken(null)']);
     expect(store.token).toBeNull();
     expect(store.connection).toEqual({ connected: false, signInTries: 0 });
   });
@@ -83,10 +124,21 @@ describe('unlinkSession', () => {
     expect(store.connection).toEqual({ connected: false, signInTries: 0 });
   });
 
+  it('still clears the token when signing Eyefinity out fails', async () => {
+    const { deps, store } = make('tok', undefined, async () => {
+      throw new Error('boom');
+    });
+    expect(await unlinkSession(true, deps)).toEqual({ ok: true });
+    expect(deps.signOutEyefinity).toHaveBeenCalled();
+    expect(store.token).toBeNull();
+    expect(store.connection).toEqual({ connected: false, signInTries: 0 });
+  });
+
   it('is refused from a disallowed sender and keeps the token', async () => {
     const { deps, store } = make('tok');
     expect((await unlinkSession(false, deps)).ok).toBe(false);
     expect(store.token).toBe('tok');
     expect(deps.signOut).not.toHaveBeenCalled();
+    expect(deps.signOutEyefinity).not.toHaveBeenCalled();
   });
 });

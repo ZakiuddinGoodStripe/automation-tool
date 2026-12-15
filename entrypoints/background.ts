@@ -153,6 +153,28 @@ const linkDeps: LinkDeps = {
   heal: () => void heal(),
   enqueueSync: () => void runner.enqueueSync(),
   signOut: () => signOut(sendDeps),
+  signOutEyefinity: async () => {
+    // Chrome clears the cookies of the whole registrable domain (eyefinity.com).
+    await browser.browsingData.remove({ origins: ['https://pm.eyefinity.com'] }, { cookies: true });
+    // Reload its open tabs: keepConnected decides by a tab's URL whether it is on the sign-in page.
+    const tabs = await browser.tabs.query({ url: 'https://pm.eyefinity.com/*' });
+    await Promise.all(
+      tabs.map(async (tab) => {
+        if (tab.id === undefined) return;
+        try {
+          await browser.tabs.reload(tab.id);
+        } catch {
+          return; // the tab is gone
+        }
+        const end = Date.now() + 20_000;
+        while (Date.now() < end) {
+          const now = await browser.tabs.get(tab.id).catch(() => null);
+          if (!now || now.status === 'complete') return;
+          await new Promise((r) => setTimeout(r, 500));
+        }
+      }),
+    );
+  },
 };
 
 function errorMessage(error: unknown): string {

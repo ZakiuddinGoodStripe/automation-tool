@@ -15,6 +15,8 @@ export interface LinkDeps {
   enqueueSync(): void;
   /** POST /api/auth/logout with the current token. */
   signOut(): Promise<void>;
+  /** Clears Eyefinity's cookies and reloads its open tabs, so nothing from the previous person's session stays on screen. */
+  signOutEyefinity(): Promise<void>;
 }
 
 const REFUSED = { ok: false, error: 'Not allowed from this page.' } as const;
@@ -22,6 +24,22 @@ const REFUSED = { ok: false, error: 'Not allowed from this page.' } as const;
 /** `fromWebapp`: the sender is a content script (it has a tab) on an allowed web-app origin. */
 export async function linkSession(token: string, fromWebapp: boolean, deps: LinkDeps): Promise<LinkSessionResponse> {
   if (!fromWebapp) return REFUSED;
+  // A link being replaced belongs to the previous person: end that session on the service too.
+  if (await deps.getToken()) {
+    try {
+      await deps.signOut();
+    } catch {
+      // best effort: the session also ends on its own
+    }
+  }
+  // Whoever was signed in to Eyefinity before is signed out first, so the new person never inherits that session.
+  try {
+    await deps.signOutEyefinity();
+  } catch {
+    await deps.setToken(null); // never leave the previous person's link in place
+    await deps.writeConnection({ connected: false, signInTries: 0 });
+    return { ok: false, error: 'Could not sign out of Eyefinity.' };
+  }
   await deps.setToken(token);
   // Keep the count: a relink must not give a wrong Eyefinity password two more sign-in tries each time.
   await deps.writeConnection({ connected: true, signInTries: (await deps.readConnection()).signInTries });
@@ -42,6 +60,11 @@ export async function unlinkSession(fromWebapp: boolean, deps: LinkDeps): Promis
     await deps.signOut();
   } catch {
     // best effort: the session also ends on its own
+  }
+  try {
+    await deps.signOutEyefinity();
+  } catch {
+    // best effort: the Eyefinity session also times out on its own
   }
   await deps.setToken(null);
   await deps.writeConnection({ connected: false, signInTries: 0 });

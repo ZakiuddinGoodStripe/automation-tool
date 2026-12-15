@@ -8,7 +8,8 @@ export default defineConfig({
     // storage: settings, booking progress and the sign-in token. sidePanel: the panel that stays open beside Eyefinity.
     // alarms: the background's 5-minute calendar sync.
     // scripting: after an update, puts the web-app bridge back into already-open web-app pages, so nobody has to refresh them.
-    permissions: ['storage', 'sidePanel', 'alarms', 'scripting'],
+    // browsingData: signs Eyefinity out when the linked staff user changes.
+    permissions: ['storage', 'sidePanel', 'alarms', 'scripting', 'browsingData'],
     // The server's host is unknown until it is configured, so access is requested at runtime for
     // that one host when the operator saves it in Settings, never granted up front.
     // Fixed, never configurable: lets the background find the open Eyefinity tab to search through (web app patient lookup).

@@ -363,6 +363,45 @@ export async function collectAppointments(
   return { appointments, incompleteWeeks, ...(error ? { error } : {}) };
 }
 
+export type FindVisitResult =
+  | { ok: true; found: { date: string; startTime: string; resourceId: string | null } | null }
+  | { ok: false; error: string };
+
+/**
+ * Looks for one visit by its Eyefinity id over [from, to], in chunks of at most seven days, among EVERY provider's visits
+ * (the server sends them all). A visit the calendar marks cancelled does not count. If a chunk cannot be read, the answer
+ * is an error: "not found" is only ever said after the whole range was read.
+ */
+export async function findVisitById(
+  fetchEvents: (from: Date, toExclusive: Date) => Promise<RawEvent[]>,
+  appointmentId: string,
+  from: Date,
+  to: Date,
+): Promise<FindVisitResult> {
+  const dayAfter = new Date(to.getFullYear(), to.getMonth(), to.getDate() + 1);
+  const weeks: [Date, Date][] = [];
+  for (let start = new Date(from); start < dayAfter; ) {
+    const week = new Date(start.getFullYear(), start.getMonth(), start.getDate() + 7);
+    const end = week < dayAfter ? week : dayAfter;
+    weeks.push([start, end]);
+    start = end;
+  }
+  // All weeks at once: one after another, 90 days would outlast the bridge's 30 s. Any week that fails is an error.
+  let all: RawEvent[][];
+  try {
+    all = await Promise.all(weeks.map(([start, end]) => fetchEvents(start, end)));
+  } catch (e) {
+    return { ok: false, error: e instanceof Error ? e.message : String(e) };
+  }
+  for (const e of all.flat()) {
+    if (String(e.id) !== appointmentId || !isAppointment(e)) continue;
+    const a = toAppointment(e);
+    if (a.status.some((s) => /cancel/i.test(s))) continue;
+    return { ok: true, found: { date: a.date, startTime: a.startTime, resourceId: a.resourceId } };
+  }
+  return { ok: true, found: null };
+}
+
 export interface AppointmentExport {
   /** Identifies this export. Re-sending the same export reuses it, so the receiver can recognise a retry. */
   kind: 'appointments';

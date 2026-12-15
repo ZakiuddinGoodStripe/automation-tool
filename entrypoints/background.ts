@@ -186,7 +186,10 @@ export default defineBackground(() => {
   browser.alarms.create(SYNC_ALARM, { periodInMinutes: 5, delayInMinutes: 1 });
   browser.alarms.onAlarm.addListener((alarm) => {
     if (alarm.name === SYNC_ALARM) void runner.enqueueSync();
-    if (alarm.name === HEAL_ALARM) void heal();
+    if (alarm.name === HEAL_ALARM) {
+      void heal();
+      void runner.renewHeldClaims();
+    }
   });
 
   // Every minute, and as soon as a tab closes: Eyefinity's window reopened and signed in again if needed.
@@ -367,7 +370,7 @@ export default defineBackground(() => {
           if (!day.ok) return { ok: false, error: /^The calendar is showing/.test(day.error) ? `Eyefinity's calendar is showing another provider, not ${message.provider}.` : day.error };
           return {
             ok: true,
-            visits: day.appointments.map((a) => ({ startTime: a.startTime, endTime: a.endTime, type: a.appointmentType, patient: `${a.firstName} ${a.lastName}`.trim(), flags: a.icons ?? [] })),
+            visits: day.appointments.map((a) => ({ startTime: a.startTime, endTime: a.endTime, type: a.appointmentType, patient: `${a.firstName} ${a.lastName}`.trim(), flags: a.icons ?? [], id: a.appointmentId })),
             areas: day.areas,
           };
         } catch {

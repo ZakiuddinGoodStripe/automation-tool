@@ -3,6 +3,7 @@ import type {
   CaptureSchemaResponse,
   ClickNewPatientResponse,
   CloseApptDialogResponse,
+  FindVisitResponse,
   FillReport,
   ClickSearchResponse,
   OpenSlotResponse,
@@ -32,7 +33,7 @@ import {
   type PendingRequest,
   type SavedMatch,
 } from '../appointments/pendingRequests';
-import type { Appointment } from '../appointments/appointments';
+import { clinicDayKey, parseDateKey, toDateKey, type Appointment } from '../appointments/appointments';
 import type { SyncOutcome } from './calendarSync';
 import { EMPTY_RUN_STATE, RUN_LOG_KEY, RUN_STATE_KEY, restoreRunState, STAGE_REQUESTS_KEY, STAGES_KEY, SYNC_JOB, type Note, type RunState, type Stage } from './runState';
 
@@ -42,6 +43,9 @@ import { EMPTY_RUN_STATE, RUN_LOG_KEY, RUN_STATE_KEY, restoreRunState, STAGE_REQ
 const STAGE_DAYS = 14;
 const RUN_LOG_KEEP = 30;
 // The waits before each calendar read after Save (about 19 s in all): Eyefinity redraws the calendar a moment after it saves.
+// A stage this young is a booking this computer is still holding; its claim is renewed while it waits for a person.
+const HELD_STAGE_MS = 30 * 60_000;
+const FIND_VISIT_DAYS = 90;
 const SAVE_READ_WAITS = [1000, 1500, 2000, 2500, 3000, 4000, 5000];
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -318,7 +322,7 @@ export function createRunner(deps: SendDeps, runSync: (watching: boolean) => Pro
     }
     if (hit?.ok) {
       await closeLeftoverDialog(tabId);
-      return await markScheduled(r, hit.appointmentId, label === 'Confirmed' ? 'confirmed' : 'not_confirmed');
+      return await markScheduled(r, hit.appointmentId, ehrConfirmation(hit.confirmed) ?? (label === 'Confirmed' ? 'confirmed' : 'not_confirmed'));
     }
     if (hit) {
       throw stop('error', `Two new visits for ${r.patient.firstName} ${r.patient.lastName} on ${dayLabel(r.appointment.date)}. Delete the duplicate in Eyefinity, then press Confirm it's saved.`);
@@ -350,6 +354,7 @@ export function createRunner(deps: SendDeps, runSync: (watching: boolean) => Pro
     async function tick() {
       if (Date.now() > until) {
         stopWatching();
+        await setNote(id, { kind: 'info', text: 'ChartFill stopped waiting for the new-patient form. Save it in Eyefinity, then press Continue.' });
         return void pump();
       }
       // The claim is a 10-minute lease and this watch can outlive it: renew it each minute, so no second computer can take over.
@@ -610,6 +615,23 @@ export function createRunner(deps: SendDeps, runSync: (watching: boolean) => Pro
     throw stop('info', `Saved, but Eyefinity does not show ${label} yet. Press ${again} in a moment.${lastError ? ` The last calendar read failed: ${lastError}` : ''}`);
   }
 
+  /**
+   * Where a visit is now, by its Eyefinity id, over every day from today (or the request's day, if earlier) to 90 days after
+   * the later of the two and every provider: a visit moved to another day or provider is still booked. Stops with the reason
+   * when the read failed, so "gone" is never claimed from a partial read.
+   */
+  async function findVisit(r: PendingRequest, tabId: number, appointmentId: string): Promise<{ date: string; startTime: string } | null> {
+    await step(r.id, 'Looking for the visit in Eyefinity…');
+    const today = clinicDayKey(new Date());
+    const last = parseDateKey(r.appointment.date > today ? r.appointment.date : today)!;
+    const to = toDateKey(new Date(last.getFullYear(), last.getMonth(), last.getDate() + FIND_VISIT_DAYS));
+    const from = r.appointment.date < today ? r.appointment.date : today;
+    const res = (await browser.tabs.sendMessage(tabId, { type: 'FIND_VISIT', appointmentId, from, to })) as FindVisitResponse | undefined;
+    if (!res) throw stop('error', 'Reload the Eyefinity page (F5), then try again.');
+    if (!res.ok) throw stop('error', `Could not look for the visit in Eyefinity: ${res.error}`);
+    return res.found;
+  }
+
   /** A move or cancel task: the operator changes the visit in Eyefinity; this checks the calendar and reports it. */
   async function checkTask(r: PendingRequest) {
     await step(r.id, 'Reading the page…');
@@ -617,7 +639,14 @@ export function createRunner(deps: SendDeps, runSync: (watching: boolean) => Pro
     const day = await readDay(r, tabId);
     if (taskKind(r) === 'move_in_ehr') {
       const moved = findMovedAppointment(day, r);
-      if (moved.ok) return await markScheduled(r, moved.appointmentId, ehrConfirmation(moved.confirmed));
+      if (moved.ok) {
+        // A new visit booked instead of moving the old one leaves the old one in Eyefinity.
+        if (r.externalAppointmentId && moved.appointmentId !== r.externalAppointmentId) {
+          const old = await findVisit(r, tabId, r.externalAppointmentId);
+          if (old) throw stop('error', `The old visit is still in Eyefinity on ${dayLabel(old.date)} at ${toEhrTime(old.startTime)}. Delete it there (or move it rather than book a new one), then press Confirm it's moved.`);
+        }
+        return await markScheduled(r, moved.appointmentId, ehrConfirmation(moved.confirmed));
+      }
       throw stop(
         moved.reason === 'ambiguous' ? 'error' : 'info',
         moved.reason === 'ambiguous'
@@ -626,6 +655,11 @@ export function createRunner(deps: SendDeps, runSync: (watching: boolean) => Pro
       );
     }
     if (stillBooked(day, r)) throw stop('info', `Still on the calendar. Cancel the ${slotText(r.appointment)} visit in Eyefinity, then press Confirm it's cancelled.`);
+    // Moved in Eyefinity to another day or provider, the visit is not on this calendar but is still booked.
+    if (r.externalAppointmentId) {
+      const there = await findVisit(r, tabId, r.externalAppointmentId);
+      if (there) throw stop('error', `This visit is still in Eyefinity on ${dayLabel(there.date)} at ${toEhrTime(there.startTime)}. Cancel it there, then press Confirm it's cancelled.`);
+    }
     await step(r.id, 'Marking it done…');
     await markRequestCancelled(r.id, deps);
     await setStage(r.id, null);
@@ -841,6 +875,26 @@ export function createRunner(deps: SendDeps, runSync: (watching: boolean) => Pro
         await save({ busy: null });
         pumping = false;
         void pump();
+      }
+    },
+    /**
+     * Every minute (the background's alarm): renews the 10-minute claim of each booking this computer holds a stage for, so a
+     * run that stops waiting for a person does not let another computer claim and book it too. A request being run now claims
+     * it itself, and a watched patient form renews its own. Another computer holding it is told to the operator; any other
+     * failure is left for the next minute.
+     */
+    async renewHeldClaims(): Promise<void> {
+      await load();
+      const cutoff = Date.now() - HELD_STAGE_MS;
+      for (const [id, stage] of Object.entries(await stages())) {
+        if (stage.at <= cutoff || state.busy?.id === id || state.watching?.id === id) continue;
+        try {
+          await claimRequest(id, await clientId(), deps);
+        } catch (err) {
+          if (err instanceof ClaimRefusedError) {
+            await setNote(id, { kind: 'error', text: 'ChartFill could not keep this booking: another computer took it, or it changed in the web app. Check Eyefinity for a duplicate, then press Continue.' });
+          }
+        }
       }
     },
     /** After a restart of the background: carry on with what was waiting. */

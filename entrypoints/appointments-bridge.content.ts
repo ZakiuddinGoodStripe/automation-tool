@@ -1,6 +1,7 @@
 import {
   attachPatientDetails,
   collectAppointments,
+  findVisitById,
   dataUrl,
   parseDateKey,
   toPatientDetails,
@@ -369,10 +370,11 @@ export default defineContentScript({
 
     type EhrOp = {
       requestId: string;
-      op: 'status' | 'search' | 'verify' | 'openSlot' | 'openVisit' | 'readDay' | 'checkPage';
+      op: 'status' | 'search' | 'verify' | 'openSlot' | 'openVisit' | 'readDay' | 'findVisit' | 'checkPage';
       appointmentId?: string;
       slot?: { provider: string; date: string; startTime: string; endTime?: string };
       day?: { date: string; provider: string; switchProvider: boolean; whileDialogOpen?: boolean };
+      find?: { appointmentId: string; from: string; to: string };
       query?: PatientQuery;
       patient?: { id: string; firstName: string; lastName: string; dateOfBirth: string };
     };
@@ -399,6 +401,13 @@ export default defineContentScript({
         } else if (parsed.op === 'readDay' && parsed.day) {
           const d = parsed.day;
           replySearch({ requestId, ok: true, ...(await pageLock(() => readDay(d.date, d.provider, d.switchProvider, d.whileDialogOpen))) });
+        } else if (parsed.op === 'findVisit' && parsed.find) {
+          const f = parsed.find;
+          const from = parseDateKey(f.from);
+          const to = parseDateKey(f.to);
+          if (!from || !to || from > to) throw new Error('Choose a valid date range.');
+          // Every provider's visits, so the Resource box is never touched; it still shares the page with the other reads.
+          replySearch({ requestId, ...(await pageLock(() => findVisitById(fetchEvents, f.appointmentId, from, to))) });
         } else if (parsed.op === 'checkPage') {
           replySearch({ requestId, ok: true, problems: checkPage() });
         } else if (parsed.op === 'search' && parsed.query) {

@@ -10,7 +10,7 @@ vi.mock('../api/pendingRequests', () => ({
 
 vi.mock('../api/claimRequest', () => ({ claimRequest: vi.fn(), clientId: async () => 'c1' }));
 
-import { markRequestScheduled } from '../api/pendingRequests';
+import { markRequestCancelled, markRequestScheduled } from '../api/pendingRequests';
 import { claimRequest } from '../api/claimRequest';
 import { ClaimRefusedError, SendAppointmentsError } from '../api/sendAppointments';
 import { createRunner, nextLabel } from './runner';
@@ -354,6 +354,19 @@ describe('runner save, the calendar decides', () => {
     expect(markRequestScheduled).toHaveBeenCalledWith('r1', 'v9', request.appointment, expect.anything(), 'confirmed');
   });
 
+  it('records the Confirmation Status the calendar shows for a new booking, not the label ChartFill ticked', async () => {
+    readDay = () => ({ ok: true, appointments: sent.includes('PRESS_SAVE') ? [{ ...visit, confirmed: true }] : [], areas: null });
+    await run(); // the request wants Not Confirmed (no confirmation), the calendar says Confirmed
+    expect(sent).toContain('SET_CONFIRMATION');
+    expect(markRequestScheduled).toHaveBeenCalledWith('r1', 'v9', request.appointment, expect.anything(), 'confirmed');
+  });
+
+  it('falls back to the label ChartFill ticked when the calendar does not say', async () => {
+    listPending.mockResolvedValue([{ ...request, confirmation: 'confirmed' }]);
+    await run(); // `found` has no `confirmed` flag
+    expect(markRequestScheduled).toHaveBeenCalledWith('r1', 'v9', request.appointment, expect.anything(), 'confirmed');
+  });
+
   it('never presses Schedule appointment when Save worked', async () => {
     await run();
     expect(sent).not.toContain('PRESS_SCHEDULE');
@@ -687,6 +700,14 @@ describe('runner new patient, the watch keeps the claim', () => {
     expect(listPending).toHaveBeenCalledTimes(2);
   });
 
+  it('replaces the note when the ten minutes run out, so it no longer says ChartFill fills the appointment', async () => {
+    await intoTheWatch();
+    expect(stored().notes.r1!.text).toContain('ChartFill then fills the appointment.');
+    await vi.advanceTimersByTimeAsync(10 * 60_000 + 5_000);
+    expect(stored().watching).toBeNull();
+    expect(stored().notes.r1).toEqual({ kind: 'info', text: 'ChartFill stopped waiting for the new-patient form. Save it in Eyefinity, then press Continue.' });
+  });
+
   it('ignores a network failure on renewal and tries again', async () => {
     await intoTheWatch();
     // What call() really throws for a network failure or timeout.
@@ -961,5 +982,228 @@ describe('runner safeguards against a false or double booking', () => {
       expect(savePressed()).toBe(false);
       expect(stored().notes.r1).toMatchObject({ kind: 'error', text: expect.stringContaining('Duration') });
     });
+  });
+});
+
+describe("runner move and cancel checks look beyond the request's slot", () => {
+  let session: Record<string, unknown>;
+  let sent: { type: string; [k: string]: unknown }[];
+  let day: unknown[];
+  let find: unknown;
+  const stored = () => session[RUN_STATE_KEY] as RunState;
+  const slot = { type: 'Exam', provider: 'Dr P', date: '2026-12-17', startTime: '10:00', endTime: '10:30' };
+  const patient = { firstName: 'Ann', lastName: 'Lee' };
+  const cancel = { id: 'r1', status: 'cancel_in_ehr', externalAppointmentId: 'v1', patient, appointment: slot };
+  const move = { id: 'r1', status: 'move_in_ehr', externalAppointmentId: 'v1', patient, appointment: slot, previousAppointment: { ...slot, date: '2026-12-16' } };
+  const visit = (appointmentId: string) => ({ appointmentId, patientId: null, firstName: 'Ann', lastName: 'Lee', date: '2026-12-17', startTime: '10:00', status: [] });
+  const finds = () => sent.filter((m) => m.type === 'FIND_VISIT');
+
+  async function run() {
+    const runner = createRunner({} as SendDeps, async () => ({ kind: 'sent' }));
+    await runner.enqueue('r1');
+    await vi.advanceTimersByTimeAsync(5_000);
+  }
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-15T15:00:00Z'));
+    session = {};
+    sent = [];
+    day = [];
+    find = { ok: true, found: null };
+    vi.mocked(markRequestCancelled).mockReset();
+    vi.mocked(markRequestScheduled).mockReset();
+    listPending.mockReset();
+    vi.stubGlobal('browser', {
+      storage: {
+        session: {
+          get: async (k: string) => ({ [k]: session[k] }),
+          set: async (items: Record<string, unknown>) => void Object.assign(session, items),
+        },
+        local: { get: async () => ({}), set: async () => undefined },
+      },
+      tabs: {
+        query: async () => [{ id: 1, url: 'https://pm.eyefinity.com/x', active: true }],
+        sendMessage: async (_id: number, m: { type: string }) => {
+          sent.push(m);
+          if (m.type === 'READ_DAY') return { ok: true, appointments: day, areas: null };
+          if (m.type === 'FIND_VISIT') return find;
+          return undefined;
+        },
+      },
+    });
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  describe("Confirm it's cancelled", () => {
+    beforeEach(() => listPending.mockResolvedValue([cancel]));
+
+    it('looks for the visit by id from the request day to 90 days on, over every provider', async () => {
+      await run();
+      expect(finds()).toEqual([{ type: 'FIND_VISIT', appointmentId: 'v1', from: '2026-12-15', to: '2027-03-17' }]);
+      expect(markRequestCancelled).toHaveBeenCalledTimes(1);
+    });
+
+    it('starts at the request day when that is before today', async () => {
+      listPending.mockResolvedValue([{ ...cancel, appointment: { ...slot, date: '2026-12-10' } }]);
+      await run();
+      expect(finds()[0]).toMatchObject({ from: '2026-12-10', to: '2027-03-15' });
+    });
+
+    it('ends 90 days after the request day when that is after today', async () => {
+      listPending.mockResolvedValue([{ ...cancel, appointment: { ...slot, date: '2026-12-20' } }]);
+      await run();
+      expect(finds()[0]).toMatchObject({ from: '2026-12-15', to: '2027-03-20' });
+    });
+
+    it('does not report it cancelled when the visit was moved to another day or provider', async () => {
+      find = { ok: true, found: { date: '2026-12-22', startTime: '14:30', resourceId: '9' } };
+      await run();
+      expect(markRequestCancelled).not.toHaveBeenCalled();
+      expect(stored().notes.r1).toEqual({
+        kind: 'error',
+        text: "This visit is still in Eyefinity on Tue, Dec 22 at 2:30 PM. Cancel it there, then press Confirm it's cancelled.",
+      });
+    });
+
+    it('never reports it cancelled when the read failed', async () => {
+      find = { ok: false, error: 'Eyefinity did not send the calendar.' };
+      await run();
+      expect(markRequestCancelled).not.toHaveBeenCalled();
+      expect(stored().notes.r1).toMatchObject({ kind: 'error' });
+      expect(stored().notes.r1!.text).toContain('Eyefinity did not send the calendar.');
+    });
+
+    it('does not look further while the visit is still on its own day', async () => {
+      day = [visit('v1')];
+      await run();
+      expect(finds()).toEqual([]);
+      expect(markRequestCancelled).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("Confirm it's moved", () => {
+    beforeEach(() => listPending.mockResolvedValue([move]));
+
+    it('stops when a new visit was booked and the old one is still in Eyefinity', async () => {
+      day = [visit('v2')];
+      find = { ok: true, found: { date: '2026-12-16', startTime: '10:00', resourceId: '8' } };
+      await run();
+      expect(finds()).toEqual([{ type: 'FIND_VISIT', appointmentId: 'v1', from: '2026-12-15', to: '2027-03-17' }]);
+      expect(markRequestScheduled).not.toHaveBeenCalled();
+      expect(stored().notes.r1).toEqual({
+        kind: 'error',
+        text: "The old visit is still in Eyefinity on Wed, Dec 16 at 10:00 AM. Delete it there (or move it rather than book a new one), then press Confirm it's moved.",
+      });
+    });
+
+    it('stops with the reason when the old visit could not be looked for', async () => {
+      day = [visit('v2')];
+      find = { ok: false, error: 'Eyefinity did not send the calendar.' };
+      await run();
+      expect(markRequestScheduled).not.toHaveBeenCalled();
+      expect(stored().notes.r1!.text).toContain('Eyefinity did not send the calendar.');
+    });
+
+    it('reports it moved when the new visit has another id and the old one is gone', async () => {
+      day = [visit('v2')];
+      await run();
+      expect(markRequestScheduled).toHaveBeenCalledTimes(1);
+      expect(vi.mocked(markRequestScheduled).mock.calls[0]![1]).toBe('v2');
+    });
+
+    it('checks nothing more when the visit at the new slot is the same one', async () => {
+      day = [visit('v1')];
+      await run();
+      expect(finds()).toEqual([]);
+      expect(markRequestScheduled).toHaveBeenCalledTimes(1);
+    });
+  });
+});
+
+describe('runner renews the claim of a booking it holds', () => {
+  let session: Record<string, unknown>;
+  let local: Record<string, unknown>;
+  const stored = () => session[RUN_STATE_KEY] as RunState;
+  const request = {
+    id: 'r1',
+    status: 'approved',
+    patient: { firstName: 'Ann', lastName: 'Lee' },
+    appointment: { type: 'Exam', provider: 'Dr P', date: '2026-12-10', startTime: '09:00', endTime: '09:30' },
+  };
+  const minutesAgo = (m: number) => Date.now() - m * 60_000;
+  const stage = (step: string, at: number) => ({ before: [], step, at });
+
+  beforeEach(() => {
+    session = {};
+    local = {};
+    vi.mocked(claimRequest).mockReset();
+    vi.mocked(claimRequest).mockResolvedValue(undefined);
+    listPending.mockReset();
+    listPending.mockResolvedValue([request]);
+    vi.stubGlobal('browser', {
+      storage: {
+        session: {
+          get: async (k: string) => ({ [k]: session[k] }),
+          set: async (items: Record<string, unknown>) => void Object.assign(session, items),
+        },
+        local: {
+          get: async (k: string) => ({ [k]: local[k] }),
+          set: async (items: Record<string, unknown>) => void Object.assign(local, items),
+        },
+      },
+    });
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  const renew = () => createRunner({} as SendDeps, async () => ({ kind: 'sent' })).renewHeldClaims();
+
+  it.each(['opened', 'patient', 'filled'])('renews a %s stage of the last half hour', async (step) => {
+    local[STAGES_KEY] = { r1: stage(step, minutesAgo(12)) };
+    await renew();
+    expect(claimRequest).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(claimRequest).mock.calls[0]!.slice(0, 2)).toEqual(['r1', 'c1']);
+  });
+
+  it('lets a stage older than 30 minutes go', async () => {
+    local[STAGES_KEY] = { r1: stage('filled', minutesAgo(31)) };
+    await renew();
+    expect(claimRequest).not.toHaveBeenCalled();
+  });
+
+  it('does nothing without a stage', async () => {
+    await renew();
+    expect(claimRequest).not.toHaveBeenCalled();
+  });
+
+  it('skips a request the queue is working on: its run claims it', async () => {
+    local[STAGES_KEY] = { r1: stage('opened', minutesAgo(1)) };
+    listPending.mockImplementation(() => new Promise(() => undefined)); // the run hangs: r1 stays busy
+    const runner = createRunner({} as SendDeps, async () => ({ kind: 'sent' }));
+    await runner.enqueue('r1');
+    await settle();
+    await runner.renewHeldClaims();
+    expect(claimRequest).not.toHaveBeenCalled();
+  });
+
+  it('puts a refusal in the note, with the warning about a duplicate', async () => {
+    local[STAGES_KEY] = { r1: stage('filled', minutesAgo(5)) };
+    vi.mocked(claimRequest).mockRejectedValue(new ClaimRefusedError('Another computer is booking this one.'));
+    const runner = createRunner({} as SendDeps, async () => ({ kind: 'sent' }));
+    await runner.renewHeldClaims();
+    expect(stored().notes.r1).toEqual({
+      kind: 'error',
+      text: 'ChartFill could not keep this booking: another computer took it, or it changed in the web app. Check Eyefinity for a duplicate, then press Continue.',
+    });
+  });
+
+  it('ignores any other failure: the next minute tries again', async () => {
+    local[STAGES_KEY] = { r1: stage('filled', minutesAgo(5)) };
+    vi.mocked(claimRequest).mockRejectedValue(new SendAppointmentsError('Could not reach the appointments service at x.'));
+    await renew();
+    expect(stored()?.notes?.r1).toBeUndefined();
   });
 });

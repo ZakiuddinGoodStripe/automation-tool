@@ -18,6 +18,7 @@ import {
   isFetchAppointmentsRequest,
   isOpenSlotRequest,
   isReadDayRequest,
+  isFindVisitRequest,
   isCheckCalendarRequest,
   isReadApptSlotRequest,
   isClickSearchRequest,
@@ -212,6 +213,7 @@ export default defineContentScript({
       if (isReadDayRequest(message)) {
         return relayEhr({ op: 'readDay', day: { date: message.date, provider: message.provider, switchProvider: message.switchProvider, whileDialogOpen: message.whileDialogOpen } }, sendResponse);
       }
+      if (isFindVisitRequest(message)) return relayEhr({ op: 'findVisit', find: { appointmentId: message.appointmentId, from: message.from, to: message.to } }, sendResponse);
       if (isCheckCalendarRequest(message)) return relayEhr({ op: 'checkPage' }, sendResponse);
       if (isOpenVisitRequest(message)) return relayEhr({ op: 'openVisit', appointmentId: message.appointmentId }, sendResponse);
 

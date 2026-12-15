@@ -298,6 +298,29 @@ export const isReadDayRequest = (m: unknown): m is ReadDayRequest => {
   );
 };
 
+/**
+ * Where one Eyefinity visit is, by its id, over a range of days and among EVERY provider's visits (to see that a visit
+ * the desk moved or cancelled is really gone from its old place). `found` is null only when the whole range was read.
+ */
+export interface FindVisitRequest {
+  type: 'FIND_VISIT';
+  appointmentId: string;
+  from: string; // yyyy-mm-dd
+  to: string; // yyyy-mm-dd
+}
+export type FindVisitResponse =
+  | { ok: true; found: { date: string; startTime: string; resourceId: string | null } | null }
+  | { ok: false; error: string };
+export const isFindVisitRequest = (m: unknown): m is FindVisitRequest => {
+  const r = m as Record<string, unknown> | null;
+  return (
+    typeof r === 'object' && r !== null && r.type === 'FIND_VISIT' &&
+    typeof r.appointmentId === 'string' && r.appointmentId !== '' &&
+    typeof r.from === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(r.from) &&
+    typeof r.to === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(r.to)
+  );
+};
+
 /** Web app -> extension: a provider's visits on a day, for the booking clash check (times, type and name only). */
 export interface ReadEhrDayRequest {
   type: 'READ_EHR_DAY';
@@ -305,7 +328,7 @@ export interface ReadEhrDayRequest {
   provider: string;
 }
 export type ReadEhrDayResponse =
-  | { ok: true; visits: { startTime: string; endTime: string; type: string; patient: string; flags: string[] }[]; areas: ShadedTime[] | null }
+  | { ok: true; visits: { startTime: string; endTime: string; type: string; patient: string; flags: string[]; id: string }[]; areas: ShadedTime[] | null }
   | { ok: false; error: string };
 export const isReadEhrDayRequest = (m: unknown): m is ReadEhrDayRequest => {
   const r = m as Record<string, unknown> | null;

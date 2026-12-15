@@ -3,6 +3,7 @@ import {
   buildExport,
   collectAppointments,
   dataUrl,
+  findVisitById,
   parseCard,
   parseDateKey,
   parseEhrDate,
@@ -309,5 +310,61 @@ describe('patient details', () => {
     expect(calls.sort()).toEqual([7, 8, 9]);
     expect(failed).toBe(2);
     expect(list.map((a) => Boolean(a.patient))).toEqual([true, true, false, false, false]);
+  });
+});
+
+describe('findVisitById', () => {
+  const at = (id: number, day: number, over: Partial<RawEvent> = {}) =>
+    event({ id, start_date: new Date(2026, 10, day, 9, 0), end_date: new Date(2026, 10, day, 9, 20), ...over });
+
+  it("starts every week's read at once, so 90 days fit in the bridge's 30 s", async () => {
+    const started: number[] = [];
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const fetchEvents = async (from: Date) => {
+      started.push(from.getDate());
+      await gate;
+      return [];
+    };
+    const pending = findVisitById(fetchEvents, '7', new Date(2026, 10, 3), new Date(2026, 10, 20));
+    await Promise.resolve();
+    expect(started).toEqual([3, 10, 17]);
+    release();
+    expect(await pending).toEqual({ ok: true, found: null });
+  });
+
+  it('finds the visit in a later chunk', async () => {
+    const calls: number[] = [];
+    const fetchEvents = async (from: Date) => {
+      calls.push(from.getDate());
+      return from.getDate() === 10 ? [at(7, 12)] : [];
+    };
+    const result = await findVisitById(fetchEvents, '7', new Date(2026, 10, 3), new Date(2026, 10, 20));
+    expect(result).toEqual({ ok: true, found: { date: '2026-11-12', startTime: '09:00', resourceId: '8671' } });
+    expect(calls).toEqual([3, 10, 17]); // every week is read: they are fetched at once
+  });
+
+  it("finds another provider's visit: there is no provider filter", async () => {
+    const result = await findVisitById(async () => [at(7, 4, { resourceId: 9999 })], '7', new Date(2026, 10, 3), new Date(2026, 10, 5));
+    expect(result).toEqual({ ok: true, found: { date: '2026-11-04', startTime: '09:00', resourceId: '9999' } });
+  });
+
+  it('says not found only when every chunk was read', async () => {
+    const result = await findVisitById(async () => [at(8, 4)], '7', new Date(2026, 10, 3), new Date(2026, 10, 20));
+    expect(result).toEqual({ ok: true, found: null });
+  });
+
+  it('is an error, not "not found", when a chunk fails', async () => {
+    const fetchEvents = async (from: Date) => {
+      if (from.getDate() === 10) throw new Error('Eyefinity did not send the calendar.');
+      return [];
+    };
+    const result = await findVisitById(fetchEvents, '7', new Date(2026, 10, 3), new Date(2026, 10, 20));
+    expect(result).toEqual({ ok: false, error: 'Eyefinity did not send the calendar.' });
+  });
+
+  it('does not count a visit the calendar marks cancelled', async () => {
+    const cancelled = at(7, 4, { text: CARD.replace('Scheduled', 'Cancelled') });
+    expect(await findVisitById(async () => [cancelled], '7', new Date(2026, 10, 3), new Date(2026, 10, 5))).toEqual({ ok: true, found: null });
   });
 });

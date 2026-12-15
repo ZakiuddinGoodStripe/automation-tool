@@ -1,8 +1,8 @@
 {
   "name": "automation-extension",
-  "description": "ChartFill: carries the front desk's bookings into Eyefinity and sends the Eyefinity calendar to the server.",
+  "description": "ChartFill: keeps the front desk's appointments in step between the scheduling web app and the practice-management system.",
   "private": true,
-  "version": "0.0.0",
+  "version": "1.0.0",
   "type": "module",
   "scripts": {
     "dev": "wxt",

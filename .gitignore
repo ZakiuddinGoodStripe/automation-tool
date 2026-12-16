@@ -24,3 +24,7 @@ web-ext.config.ts
 *.njsproj
 *.sln
 *.sw?
+
+# Chrome Web Store API credentials (`npx wxt submit init`, or a service-account key)
+.env.submit
+*-service-account*.json

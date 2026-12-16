@@ -1,0 +1,61 @@
+# Publishes ChartFill to its Chrome Web Store listing (mkjeoklonjhclfakhlfbdmphfcngbnnk) when a version tag is pushed.
+# Release: bump "version" in package.json, commit, then `git tag v<version> && git push origin v<version>`.
+# The store refuses an upload whose version is not higher than the last one, and every upload goes through review.
+#
+# No key is stored anywhere: GitHub proves the run comes from this repository (Workload Identity Federation, pool
+# "github" in Google Cloud project chartfill-publish, trusting only ZakiuddinGoodStripe/automation-tool), and Google
+# hands back a one-hour token for the chartfill-publisher service account.
+name: Publish to Chrome Web Store
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+  id-token: write # lets the run ask GitHub for the token Google checks
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - run: pnpm install --frozen-lockfile
+
+      - name: The tag must match package.json
+        run: |
+          version=$(node -p "require('./package.json').version")
+          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "Tag $GITHUB_REF_NAME does not match package.json version $version"; exit 1
+          fi
+
+      - run: pnpm run compile
+      - run: pnpm test
+      - run: pnpm run zip
+
+      - name: Sign in to Google as the publisher service account
+        id: auth
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: projects/213397857489/locations/global/workloadIdentityPools/github/providers/automation-tool
+          service_account: chartfill-publisher@chartfill-publish.iam.gserviceaccount.com
+          token_format: access_token
+          access_token_scopes: https://www.googleapis.com/auth/chromewebstore
+
+      - name: Upload and submit for review
+        run: pnpm exec wxt submit --chrome-zip .output/*-chrome.zip
+        env:
+          CHROME_API_VERSION: v2
+          CHROME_EXTENSION_ID: mkjeoklonjhclfakhlfbdmphfcngbnnk
+          CHROME_PUBLISHER_ID: 27e44d38-a8ac-4dfb-bf17-3fd03bec4193
+          CHROME_SERVICE_ACCOUNT_ACCESS_TOKEN: ${{ steps.auth.outputs.access_token }}

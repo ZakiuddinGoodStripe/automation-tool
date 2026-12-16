@@ -844,12 +844,14 @@ export function createRunner(deps: SendDeps, runSync: (watching: boolean) => Pro
       void pump();
     },
     /** Where a request stands, for the web app. */
-    async status(id: string): Promise<{ state: 'queued' | 'working' | 'stopped' | 'none'; text?: string }> {
+    async status(id: string): Promise<{ state: 'queued' | 'working' | 'stopped' | 'none'; text?: string; retryAt?: number }> {
       await load();
       if (id === SYNC_JOB) return { state: 'none' };
       if (state.busy?.id === id) return { state: 'working', text: state.busy.step };
       if (state.queue.includes(id)) return { state: 'queued' };
-      if (state.retries[id]) return { state: 'working', text: 'Eyefinity was not ready, so ChartFill will try again by itself in a moment.' };
+      if (state.retries[id]) {
+        return { state: 'working', text: 'Eyefinity was not ready, so ChartFill will try again by itself in a moment.', retryAt: state.retries[id].at };
+      }
       if (state.watching?.id === id) return { state: 'stopped', text: 'Waiting for the new patient to be saved in Eyefinity.' };
       const note = state.notes[id];
       return note ? { state: 'stopped', text: note.text } : { state: 'none' };

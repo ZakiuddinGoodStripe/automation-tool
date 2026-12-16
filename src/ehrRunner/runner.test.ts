@@ -1283,7 +1283,7 @@ describe('runner retries a slot that could not be opened', () => {
   it('keeps no note, plans the next try and says ChartFill is working on it', async () => {
     expect(stored().notes.r1).toBeUndefined();
     expect(stored().retries.r1).toMatchObject({ count: 1, text: 'A dialog is already open. Close it first.' });
-    expect(await runner.status('r1')).toMatchObject({ state: 'working', text: expect.stringContaining('try again by itself') });
+    expect(await runner.status('r1')).toMatchObject({ state: 'working', text: expect.stringContaining('try again by itself'), retryAt: stored().retries.r1!.at });
   });
 
   it('does nothing before the time, then runs again and finishes when the slot opens', async () => {

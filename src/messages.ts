@@ -438,7 +438,15 @@ export interface EhrTaskStatusRequest {
   type: 'EHR_TASK_STATUS';
   id: string;
 }
-export type EhrTaskStatusResponse = { ok: true; state: 'queued' | 'working' | 'stopped' | 'none'; text?: string } | { ok: false; error: string };
+export type EhrTaskStatusResponse =
+  | {
+      ok: true;
+      state: 'queued' | 'working' | 'stopped' | 'none';
+      text?: string;
+      /** Set only while a booking waits for its automatic retry: when it runs again, ms since epoch. */
+      retryAt?: number;
+    }
+  | { ok: false; error: string };
 export const isEhrTaskStatusRequest = (m: unknown): m is EhrTaskStatusRequest =>
   typeof m === 'object' && m !== null && (m as { type?: unknown }).type === 'EHR_TASK_STATUS' && typeof (m as { id?: unknown }).id === 'string';
 

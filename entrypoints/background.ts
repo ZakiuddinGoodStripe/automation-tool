@@ -211,6 +211,7 @@ export default defineBackground(() => {
     if (alarm.name === HEAL_ALARM) {
       void heal();
       void runner.renewHeldClaims();
+      void runner.retryDue();
     }
   });
 

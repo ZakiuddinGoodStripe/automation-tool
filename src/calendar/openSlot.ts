@@ -98,3 +98,20 @@ export function dayShading(areas: DayArea[]): ShadedTime[] {
   }
   return out;
 }
+
+/**
+ * Opens the dialog and reads the time it shows. The Add Appointment dialog is reused and only hidden, so its time box
+ * still holds the last visit's time; it is emptied first so only the time Eyefinity writes now is read. `open` opens the
+ * dialog and says whether it showed; null when it did not. The time is waited for only once the dialog shows.
+ */
+export async function readOpenedTime(
+  box: () => { value: string } | null,
+  open: () => Promise<boolean>,
+  until: (test: () => boolean, ms: number) => Promise<boolean>,
+): Promise<string | null> {
+  const before = box();
+  if (before) before.value = '';
+  if (!(await open())) return null;
+  await until(() => (box()?.value ?? '').trim() !== '', 3000);
+  return (box()?.value ?? '').trim();
+}

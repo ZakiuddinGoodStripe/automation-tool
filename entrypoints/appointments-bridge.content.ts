@@ -12,7 +12,7 @@ import {
   shownProvider,
   withProvider,
 } from '../src/appointments/appointments';
-import { dayShading, highlightStart, providerProblem, serverClash, slotStart, type DayArea } from '../src/calendar/openSlot';
+import { dayShading, highlightStart, providerProblem, readOpenedTime, serverClash, slotStart, type DayArea } from '../src/calendar/openSlot';
 import { toEhrTime } from '../src/appointments/pendingRequests';
 import { createPageLock } from '../src/appointments/pageLock';
 import { buildSearchBody, searchEhrPatients, toRows, verifyEhrPatient, type PatientQuery, type PatientRow } from '../src/patientSearch/patientSearch';
@@ -269,6 +269,9 @@ export default defineContentScript({
       return problems;
     }
 
+    /** A failure with nothing opened or saved, so the runner may try the booking again by itself. */
+    class RetryLater extends Error {}
+
     async function openSlot(slot: { provider: string; date: string; startTime: string; endTime?: string }): Promise<void> {
       type Sched = {
         setCurrentView?(d: Date, mode?: string): void;
@@ -277,8 +280,8 @@ export default defineContentScript({
         getEvents?(from: Date, to: Date): { text?: string }[];
       };
       const scheduler = (window as unknown as { scheduler?: Sched }).scheduler;
-      if (!scheduler?.setCurrentView || !scheduler.getState || !scheduler.addEventNow) throw new Error('The appointment calendar is not loaded. Open Appointments > Calendar and reload the page.');
-      if (modalOpen()) throw new Error('A dialog is already open. Close it first.');
+      if (!scheduler?.setCurrentView || !scheduler.getState || !scheduler.addEventNow) throw new RetryLater('The appointment calendar is not loaded. Open Appointments > Calendar and reload the page.');
+      if (modalOpen()) throw new RetryLater('A dialog is already open. Close it first.');
       await ensureProvider(slot.provider, true);
 
       const [y, mo, d] = slot.date.split('-').map(Number) as [number, number, number];
@@ -290,7 +293,7 @@ export default defineContentScript({
       };
       if (!inWeek()) scheduler.setCurrentView!(day, 'week');
       if (!(await until(() => inWeek() && inFlight === 0 && holders().length === 7, 8000))) {
-        throw new Error('The calendar did not show that week. Open the week yourself, then try again.');
+        throw new RetryLater('The calendar did not show that week. Open the week yourself, then try again.');
       }
       await sleep(300);
 
@@ -321,29 +324,36 @@ export default defineContentScript({
       try {
         saved = await fetchEvents(day, new Date(y, mo - 1, d + 1));
       } catch (error) {
-        throw new Error(`Could not check ${toEhrTime(want)} in Eyefinity: ${error instanceof Error ? error.message : String(error)}. Nothing was opened.`);
+        throw new RetryLater(`Could not check ${toEhrTime(want)} in Eyefinity: ${error instanceof Error ? error.message : String(error)}. Nothing was opened.`);
       }
       if (serverClash(saved.filter((e) => String(e.resourceId) === providerId), start, end)) {
         throw new Error(`${toEhrTime(want)} is not free on the calendar (something is already there). Nothing was opened.`);
       }
-      if ((window as unknown as { isLightboxOpen?: boolean }).isLightboxOpen === true) throw new Error('A dialog is already open. Close it first.');
+      if ((window as unknown as { isLightboxOpen?: boolean }).isLightboxOpen === true) throw new RetryLater('A dialog is already open. Close it first.');
       // Eyefinity's own way to open Add Appointment for a time (its getAppointmentDetailHandler does the same): no mouse,
       // so a calendar that scrolls or redraws cannot move the slot.
-      scheduler.addEventNow!({ start_date: start, end_date: end });
-      if (!(await until(modalOpen, 5000))) throw new Error('Eyefinity did not open the dialog (the slot may be closed or in the past). Open the slot yourself.');
+      const timeInput = () => document.querySelector<HTMLInputElement>('#addApptModal #appointmentTime');
+      const shown = await readOpenedTime(timeInput, async () => {
+        scheduler.addEventNow!({ start_date: start, end_date: end });
+        return until(modalOpen, 5000);
+      }, until);
+      if (shown === null) throw new RetryLater('Eyefinity did not open the dialog (the slot may be closed or in the past). Open the slot yourself.');
 
       // The dialog must be for the card's time. A wrong one is closed unsaved (its × only dismisses it).
-      const timeBox = () => document.querySelector<HTMLInputElement>('#addApptModal #appointmentTime')?.value ?? '';
-      await until(() => timeBox().trim() !== '', 2000);
-      if (highlightStart(timeBox()) !== want) {
-        const opened = timeBox().trim() || 'another time';
+      if (highlightStart(shown) !== want) {
         const close = [...document.querySelectorAll<HTMLElement>('#addApptModal .close, #addApptModal [data-dismiss="modal"]')].find((b) => b.getClientRects().length > 0);
         close?.click();
         await until(() => !modalOpen(), 3000);
-        throw new Error(
-          modalOpen()
-            ? `Eyefinity opened ${opened} instead of ${toEhrTime(want)}. Close that dialog without saving, then try again.`
-            : `Eyefinity opened ${opened} instead of ${toEhrTime(want)}, so ChartFill closed it unsaved. Try again.`,
+        const closed = !modalOpen();
+        const Failure = closed ? RetryLater : Error;
+        throw new Failure(
+          shown
+            ? closed
+              ? `Eyefinity opened ${shown} instead of ${toEhrTime(want)}, so ChartFill closed it unsaved. Try again.`
+              : `Eyefinity opened ${shown} instead of ${toEhrTime(want)}. Close that dialog without saving, then try again.`
+            : closed
+              ? `Eyefinity did not show the slot's time, so ChartFill closed it unsaved. Nothing was saved.`
+              : `Eyefinity did not show the slot's time. Close that dialog without saving, then try again.`,
         );
       }
       await sleep(400);
@@ -416,7 +426,7 @@ export default defineContentScript({
           throw new Error('Unknown request.');
         }
       } catch (error) {
-        replySearch({ requestId, ok: false, error: error instanceof Error ? error.message : String(error) });
+        replySearch({ requestId, ok: false, error: error instanceof Error ? error.message : String(error), ...(error instanceof RetryLater ? { retry: true } : {}) });
       }
     });
 

@@ -19,9 +19,11 @@ export type RunState = {
   lastSync: { at: number; ok: boolean; text?: string } | null;
   /** Why the last sync turn was skipped (a booking in progress, Eyefinity not open…); null once a turn sends or fails. */
   syncWait: string | null;
+  /** Bookings that failed cleanly and will run again by themselves at `at`; `count` tries so far; `text` the last reason. */
+  retries: Record<string, { count: number; at: number; text: string }>;
 };
 export const RUN_STATE_KEY = 'chartfill.runState';
-export const EMPTY_RUN_STATE: RunState = { queue: [], busy: null, notes: {}, reports: {}, watching: null, lastSync: null, syncWait: null };
+export const EMPTY_RUN_STATE: RunState = { queue: [], busy: null, notes: {}, reports: {}, watching: null, lastSync: null, syncWait: null, retries: {} };
 
 /** The queue's id for the automatic calendar sync. Not a request: it never shows as a task. */
 export const SYNC_JOB = 'calendar-sync';

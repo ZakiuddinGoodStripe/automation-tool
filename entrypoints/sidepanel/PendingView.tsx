@@ -322,6 +322,7 @@ function PendingView({ settings, conn, onCount, onSettings }: { settings: Settin
               const current = r.id === currentId;
               const busy = busyId === r.id;
               const queued = run.queue.includes(r.id);
+              const retry = run.retries[r.id];
               return (
                 <div key={r.id} className={current ? 'card current' : 'card'} aria-current={current ? 'true' : undefined} onClick={() => setCurrentId(r.id)} onFocus={() => setCurrentId(r.id)}>
                   <div className="when">
@@ -361,6 +362,11 @@ function PendingView({ settings, conn, onCount, onSettings }: { settings: Settin
                     </p>
                   )}
                   {queued && !busy && <p className="hint">Waiting its turn in Eyefinity…</p>}
+                  {retry && !queued && !busy && (
+                    <p className="hint">
+                      Eyefinity was not ready: {retry.text} ChartFill tries again by itself at {new Date(retry.at).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })}.
+                    </p>
+                  )}
                   {run.watching?.id === r.id && <p className="hint">Waiting for the new patient to be saved in Eyefinity; then ChartFill fills the appointment.</p>}
                   {note && (
                     <p className={note.kind === 'info' ? 'hint' : 'error'} role={note.kind === 'info' ? undefined : 'alert'}>

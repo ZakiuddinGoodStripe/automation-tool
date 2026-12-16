@@ -81,3 +81,47 @@ describe('serverClash', () => {
     expect(serverClash([], at(9, 0), at(9, 20))).toBe(false);
   });
 });
+
+import { readOpenedTime } from './openSlot';
+describe('readOpenedTime', () => {
+  const untilReal = async (test: () => boolean, ms: number) => {
+    const end = Date.now() + ms;
+    while (Date.now() < end) {
+      if (test()) return true;
+      await new Promise((r) => setTimeout(r, 5));
+    }
+    return test();
+  };
+  const opens = async () => true;
+  it('reads the new time, not the leftover one from the last dialog', async () => {
+    const box = { value: '1:40 PM' };
+    const open = async () => {
+      setTimeout(() => (box.value = '3:00 PM'), 50);
+      return true;
+    };
+    expect(await readOpenedTime(() => box, open, untilReal)).toBe('3:00 PM');
+  });
+  it('waits for the dialog before it waits for the time', async () => {
+    const box = { value: '1:40 PM' };
+    const waits: number[] = [];
+    const open = async () => {
+      await new Promise((r) => setTimeout(r, 40)); // a slow dialog
+      box.value = '3:00 PM';
+      return true;
+    };
+    expect(await readOpenedTime(() => box, open, (test, ms) => (waits.push(ms), untilReal(test, ms)))).toBe('3:00 PM');
+    expect(waits).toEqual([3000]);
+  });
+  it('is null when the dialog does not open', async () => {
+    const box = { value: '1:40 PM' };
+    expect(await readOpenedTime(() => box, async () => false, untilReal)).toBeNull();
+    expect(box.value).toBe('');
+  });
+  it('is empty when the dialog never fills the box', async () => {
+    const box = { value: '1:40 PM' };
+    expect(await readOpenedTime(() => box, opens, (test) => untilReal(test, 30))).toBe('');
+  });
+  it('is empty when there is no box', async () => {
+    expect(await readOpenedTime(() => null, opens, (test) => untilReal(test, 30))).toBe('');
+  });
+});

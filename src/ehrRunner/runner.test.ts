@@ -1207,3 +1207,137 @@ describe('runner renews the claim of a booking it holds', () => {
     expect(stored()?.notes?.r1).toBeUndefined();
   });
 });
+
+describe('runner retries a slot that could not be opened', () => {
+  let session: Record<string, unknown>;
+  let local: Record<string, unknown>;
+  let sent: string[];
+  let formOpen: boolean;
+  let openReply: () => unknown;
+  let day: () => unknown;
+
+  const slot = { type: 'Exam', provider: 'Dr P', date: '2026-12-10', startTime: '09:00', endTime: '09:30' };
+  const request = { id: 'r1', status: 'approved', patient: { firstName: 'Ann', lastName: 'Lee' }, appointment: slot };
+  const visit = { appointmentId: 'v9', patientId: null, firstName: 'Ann', lastName: 'Lee', date: '2026-12-10', startTime: '09:00', status: [] };
+  const notReady = () => ({ ok: false, error: 'A dialog is already open. Close it first.', retry: true });
+  const stored = () => session[RUN_STATE_KEY] as RunState;
+  const opens = () => sent.filter((t) => t === 'OPEN_SLOT').length;
+  const later = (ms: number) => vi.advanceTimersByTimeAsync(ms);
+  let runner: ReturnType<typeof createRunner>;
+
+  beforeEach(async () => {
+    vi.useFakeTimers();
+    session = {};
+    local = {};
+    sent = [];
+    formOpen = false;
+    openReply = notReady;
+    day = () => ({ ok: true, appointments: [], areas: null });
+    vi.mocked(markRequestScheduled).mockReset();
+    vi.mocked(claimRequest).mockReset();
+    vi.mocked(claimRequest).mockResolvedValue(undefined);
+    listPending.mockReset();
+    listPending.mockImplementation(async () => [request]);
+    vi.stubGlobal('browser', {
+      storage: {
+        session: {
+          get: async (k: string) => ({ [k]: session[k] }),
+          set: async (items: Record<string, unknown>) => void Object.assign(session, items),
+        },
+        local: {
+          get: async (k: string) => ({ [k]: local[k] }),
+          set: async (items: Record<string, unknown>) => void Object.assign(local, items),
+        },
+      },
+      tabs: {
+        query: async () => [{ id: 1, url: 'https://pm.eyefinity.com/x', active: true }],
+        sendMessage: async (_id: number, m: { type: string }) => {
+          sent.push(m.type);
+          switch (m.type) {
+            case 'CAPTURE_SCHEMA': return formOpen ? { ok: true, request: { formType: 'newAppointmentForm', captureId: 'c' } } : { ok: false, error: 'No form.' };
+            case 'READ_APPT_SLOT': return { ok: true, open: formOpen, resource: 'Dr P', date: '12/10/2026', time: '9:00 AM' };
+            case 'APPLY_FILL': return { ok: true, report: { results: [], noData: [], notBound: [], labels: {} } };
+            case 'SET_CONFIRMATION': return { ok: true };
+            case 'PRESS_SAVE': return { ok: true };
+            case 'CLOSE_APPT_DIALOG': return { ok: true, wasOpen: true };
+            case 'OPEN_SLOT': {
+              const reply = openReply() as { ok: boolean };
+              if (reply.ok) formOpen = true;
+              return reply;
+            }
+            case 'READ_DAY': return day();
+          }
+          return undefined;
+        },
+      },
+    });
+    runner = createRunner({} as SendDeps, async () => ({ kind: 'sent' }));
+    await runner.enqueue('r1');
+    await later(50);
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  it('keeps no note, plans the next try and says ChartFill is working on it', async () => {
+    expect(stored().notes.r1).toBeUndefined();
+    expect(stored().retries.r1).toMatchObject({ count: 1, text: 'A dialog is already open. Close it first.' });
+    expect(await runner.status('r1')).toMatchObject({ state: 'working', text: expect.stringContaining('try again by itself') });
+  });
+
+  it('does nothing before the time, then runs again and finishes when the slot opens', async () => {
+    openReply = () => ({ ok: true });
+    day = () => ({ ok: true, appointments: sent.includes('PRESS_SAVE') ? [visit] : [], areas: null });
+    await later(30_000);
+    await runner.retryDue();
+    await later(50);
+    expect(opens()).toBe(1);
+    await later(30_000);
+    await runner.retryDue();
+    await later(60_000);
+    expect(opens()).toBe(2);
+    expect(markRequestScheduled).toHaveBeenCalledTimes(1);
+    expect(stored().retries.r1).toBeUndefined();
+  });
+
+  it('stops after the fourth failure with a note that says how many times it tried', async () => {
+    for (const wait of [60_000, 120_000, 300_000]) {
+      await later(wait);
+      await runner.retryDue();
+      await later(50);
+    }
+    expect(opens()).toBe(4);
+    expect(stored().retries.r1).toBeUndefined();
+    expect(stored().notes.r1).toMatchObject({ kind: 'error', text: expect.stringContaining('ChartFill tried 4 times') });
+    expect(await runner.status('r1')).toMatchObject({ state: 'stopped' });
+  });
+
+  it('stops at once, with the note, when the failure is not marked as retryable', async () => {
+    await runner.enqueue('r1'); // a person starts it again, with a failure that is not retryable
+    openReply = () => ({ ok: false, error: 'It is closed.' });
+    await later(50);
+    expect(stored().retries.r1).toBeUndefined();
+    expect(stored().notes.r1).toMatchObject({ kind: 'error', text: 'It is closed.' });
+  });
+
+  it('does not open a second slot when the visit is already on the calendar at the retry', async () => {
+    day = () => ({ ok: true, appointments: [visit], areas: null });
+    await later(60_000);
+    await runner.retryDue();
+    await later(50);
+    expect(opens()).toBe(1);
+    expect(markRequestScheduled).toHaveBeenCalledTimes(1);
+    expect(stored().retries.r1).toBeUndefined();
+  });
+
+  it('starts the count again when a person runs it', async () => {
+    await later(60_000);
+    await runner.retryDue();
+    await later(50);
+    expect(stored().retries.r1!.count).toBe(2);
+    await runner.enqueue('r1');
+    await later(50);
+    expect(stored().retries.r1!.count).toBe(1);
+  });
+});

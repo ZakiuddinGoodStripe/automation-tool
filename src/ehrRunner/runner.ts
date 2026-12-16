@@ -46,6 +46,8 @@ const RUN_LOG_KEEP = 30;
 // A stage this young is a booking this computer is still holding; its claim is renewed while it waits for a person.
 const HELD_STAGE_MS = 30 * 60_000;
 const FIND_VISIT_DAYS = 90;
+// The waits before each automatic retry of a booking whose slot could not be opened (3 retries after the first try).
+const RETRY_WAITS = [60_000, 120_000, 300_000];
 const SAVE_READ_WAITS = [1000, 1500, 2000, 2500, 3000, 4000, 5000];
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -79,6 +81,8 @@ class Stop extends Error {
   }
 }
 const stop = (kind: Note['kind'], text: string) => new Stop({ kind, text });
+/** A stop where nothing was opened or saved, so the run may be tried again by itself. */
+class RetryStop extends Stop {}
 
 /** The request with the slot a 'filled' stage was filled for: staff may have changed the slot since, and the visit is still at the old one. */
 const asFilled = (r: PendingRequest, stage: Stage | undefined): PendingRequest => (stage?.step === 'filled' && stage.slot ? { ...r, appointment: stage.slot } : r);
@@ -197,6 +201,13 @@ export function createRunner(deps: SendDeps, runSync: (watching: boolean) => Pro
     stageWrites = write.catch(() => undefined);
     return write;
   }
+  const setRetry = (id: string, retry: RunState['retries'][string] | null) => {
+    if (!retry && !state.retries[id]) return;
+    const retries = { ...state.retries };
+    if (retry) retries[id] = retry;
+    else delete retries[id];
+    return save({ retries });
+  };
   const stageOf = async (id: string): Promise<Stage | undefined> => {
     const stage = (await stages())[id];
     const request = stage && (await stageRequests())[id];
@@ -462,7 +473,7 @@ export function createRunner(deps: SendDeps, runSync: (watching: boolean) => Pro
         startTime: r.appointment.startTime,
         endTime: r.appointment.endTime,
       })) as OpenSlotResponse;
-      if (!opened.ok) throw stop('error', opened.error);
+      if (!opened.ok) throw opened.retry ? new RetryStop({ kind: 'error', text: opened.error }) : stop('error', opened.error);
       return await fill(r, { chained: true, afterPatient });
     }
     const formType = captured.request.formType;
@@ -683,8 +694,9 @@ export function createRunner(deps: SendDeps, runSync: (watching: boolean) => Pro
     } finally {
       const steps = trace.steps;
       trace = null;
-      const note = thrown ?? state.notes[id]?.text;
-      const outcome = done ? 'done' : thrown ? 'error' : (state.notes[id]?.kind ?? 'error');
+      const retry = !done && !thrown ? state.retries[id] : undefined;
+      const note = thrown ?? retry?.text ?? state.notes[id]?.text;
+      const outcome = done ? 'done' : thrown ? 'error' : retry ? 'retry' : (state.notes[id]?.kind ?? 'error');
       try {
         const old = ((await browser.storage.session.get(RUN_LOG_KEY))[RUN_LOG_KEY] as unknown[] | undefined) ?? [];
         await browser.storage.session.set({ [RUN_LOG_KEY]: [{ id, startedAt, endedAt: Date.now(), outcome, ...(note ? { note } : {}), steps }, ...old].slice(0, RUN_LOG_KEEP) });
@@ -722,7 +734,11 @@ export function createRunner(deps: SendDeps, runSync: (watching: boolean) => Pro
     await setNote(id, null);
     await step(id, 'Getting the booking…');
     const r = (await listPendingRequests(deps)).find((x) => x.id === id);
-    if (!r) return await reportGone(id);
+    if (!r) {
+      await setRetry(id, null);
+      return await reportGone(id);
+    }
+    const count = state.retries[id]?.count ?? 0;
     const opts = runOpts.get(id) ?? {};
     runOpts.delete(id);
     try {
@@ -739,9 +755,19 @@ export function createRunner(deps: SendDeps, runSync: (watching: boolean) => Pro
       const reports = { ...state.reports };
       delete reports[id];
       await save({ reports });
+      await setRetry(id, null);
       return true;
     } catch (err) {
-      await setNote(id, err instanceof Stop ? err.note : { kind: 'error', text: friendly(err) });
+      const text = err instanceof Stop ? err.note.text : friendly(err);
+      if (err instanceof RetryStop && count < RETRY_WAITS.length) {
+        await setRetry(id, { count: count + 1, at: Date.now() + RETRY_WAITS[count]!, text });
+        await setNote(id, null);
+        return false;
+      }
+      await setRetry(id, null);
+      const tries = count + 1;
+      const again = err instanceof RetryStop ? nextLabel(r, await stageOf(id)) : '';
+      await setNote(id, err instanceof RetryStop ? { kind: 'error', text: `${text} ChartFill tried ${tries} times; press ${again} to try again.` } : err instanceof Stop ? err.note : { kind: 'error', text });
       return false;
     }
   }
@@ -807,6 +833,7 @@ export function createRunner(deps: SendDeps, runSync: (watching: boolean) => Pro
       await load();
       if (opts.returnTabId !== undefined) returnTabs.set(id, opts.returnTabId);
       if (opts.refill) await setStage(id, null);
+      await setRetry(id, null); // a person started it: a fresh count
       if (state.busy?.id !== id && !state.queue.includes(id)) await save({ queue: [...state.queue, id] });
       void pump();
     },
@@ -822,6 +849,7 @@ export function createRunner(deps: SendDeps, runSync: (watching: boolean) => Pro
       if (id === SYNC_JOB) return { state: 'none' };
       if (state.busy?.id === id) return { state: 'working', text: state.busy.step };
       if (state.queue.includes(id)) return { state: 'queued' };
+      if (state.retries[id]) return { state: 'working', text: 'Eyefinity was not ready, so ChartFill will try again by itself in a moment.' };
       if (state.watching?.id === id) return { state: 'stopped', text: 'Waiting for the new patient to be saved in Eyefinity.' };
       const note = state.notes[id];
       return note ? { state: 'stopped', text: note.text } : { state: 'none' };
@@ -835,7 +863,9 @@ export function createRunner(deps: SendDeps, runSync: (watching: boolean) => Pro
       if (pumping || state.busy) throw new Error('ChartFill is busy with a task. Wait for it to finish, then press Stop this booking again.');
       pumping = true; // nothing else starts while this runs
       try {
-        await save({ queue: state.queue.filter((x) => x !== id), busy: { id, step: 'Stopping…' } });
+        const retries = { ...state.retries };
+        delete retries[id];
+        await save({ queue: state.queue.filter((x) => x !== id), busy: { id, step: 'Stopping…' }, retries });
         if (watch?.id === id) stopWatching();
         try {
           const r = (await listPendingRequests(deps)).find((x) => x.id === id);
@@ -896,6 +926,15 @@ export function createRunner(deps: SendDeps, runSync: (watching: boolean) => Pro
           }
         }
       }
+    },
+    /** Every minute: puts the bookings whose retry time has come back in line. Their try count is kept. */
+    async retryDue(): Promise<void> {
+      await load();
+      const due = Object.entries(state.retries)
+        .filter(([id, x]) => x.at <= Date.now() && state.busy?.id !== id && !state.queue.includes(id))
+        .map(([id]) => id);
+      if (due.length) await save({ queue: [...state.queue, ...due] });
+      void pump();
     },
     /** After a restart of the background: carry on with what was waiting. */
     resume: () => void pump(),

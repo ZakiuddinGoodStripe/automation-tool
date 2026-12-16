@@ -214,7 +214,8 @@ export interface OpenSlotRequest {
   startTime: string; // HH:mm
   endTime?: string; // HH:mm
 }
-export type OpenSlotResponse = { ok: true } | { ok: false; error: string };
+// retry = nothing was opened or saved and trying again later may work.
+export type OpenSlotResponse = { ok: true } | { ok: false; error: string; retry?: boolean };
 export const isOpenSlotRequest = (m: unknown): m is OpenSlotRequest => {
   const r = m as Record<string, unknown> | null;
   return (

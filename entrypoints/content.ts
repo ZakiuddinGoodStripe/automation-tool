@@ -66,6 +66,20 @@ export default defineContentScript({
       }
     });
 
+    // On the Edit Exam page, tell the background when the operator clicks "Save and Price Exam" (never pressed by ChartFill),
+    // so it can notice the exam was saved. Fire and forget: it only matters if the page then leaves the unsaved exam.
+    if (location.pathname.toLowerCase() === '/patient/newexam') {
+      document.addEventListener(
+        'click',
+        (event) => {
+          const button = (event.target as Element | null)?.closest?.('button, input[type=submit], input[type=button], a');
+          const label = button instanceof HTMLInputElement ? button.value : button?.textContent;
+          if (label && /save\s+and\s+price/i.test(label)) browser.runtime.sendMessage({ type: 'EXAM_SAVE_CLICKED' }).catch(() => undefined);
+        },
+        true,
+      );
+    }
+
     // The key -> field map for the latest capture.
     let lastCapture: {
       request: FieldRequest;

@@ -552,18 +552,21 @@ export const isFetchExamWritebackRequest = (m: unknown): m is FetchExamWriteback
   typeof m === 'object' && m !== null && (m as { type?: unknown }).type === 'FETCH_EXAM_WRITEBACK';
 
 /**
- * Side panel -> background: open this visit's Edit Exam page in the operator's Eyefinity tab and fill it. Never presses
+ * Side panel -> background: open this visit's Edit Exam page in a window of its own and fill it. Never presses
  * "Save and Price Exam"; the operator reviews and does that.
  */
 export interface FillExamRequest {
   type: 'FILL_EXAM';
   visitId: string;
 }
-export type FillExamResponse = { ok: true; report: FillReport; problems: string[] } | { ok: false; error: string };
+/** `values`: what was sent to the form, after provider resolution; the background keeps it, the panel never gets it. */
+export type FillExamResponse =
+  | { ok: true; report: FillReport; problems: string[]; values: Record<string, string | boolean | string[] | null> }
+  | { ok: false; error: string };
 export const isFillExamRequest = (m: unknown): m is FillExamRequest =>
   typeof m === 'object' && m !== null && (m as { type?: unknown }).type === 'FILL_EXAM' && typeof (m as { visitId?: unknown }).visitId === 'string';
 
-/** Side panel -> background: the operator saved this exam in Eyefinity; tell the service. */
+/** Side panel -> background: the operator says this exam was saved in Eyefinity (the fallback when the save is not noticed); tell the service. */
 export interface MarkExamSavedRequest {
   type: 'MARK_EXAM_SAVED';
   visitId: string;
@@ -571,6 +574,33 @@ export interface MarkExamSavedRequest {
 export type MarkExamSavedResponse = { ok: true } | { ok: false; error: string };
 export const isMarkExamSavedRequest = (m: unknown): m is MarkExamSavedRequest =>
   typeof m === 'object' && m !== null && (m as { type?: unknown }).type === 'MARK_EXAM_SAVED' && typeof (m as { visitId?: unknown }).visitId === 'string';
+
+/** Content script (Edit Exam page) -> background: "Save and Price Exam" was clicked. Fire and forget. */
+export interface ExamSaveClickedMessage {
+  type: 'EXAM_SAVE_CLICKED';
+}
+export const isExamSaveClickedMessage = (m: unknown): m is ExamSaveClickedMessage =>
+  typeof m === 'object' && m !== null && (m as { type?: unknown }).type === 'EXAM_SAVE_CLICKED';
+
+/** Side panel / web app -> background: what the extension remembers of this visit's fill (never the values). */
+export interface ExamFillStatusRequest {
+  type: 'EXAM_FILL_STATUS';
+  visitId: string;
+}
+export type ExamFillStatusResponse =
+  | { ok: true; state: null | { report: FillReport; problems: string[]; savedAt?: number; saveError?: string } }
+  | { ok: false; error: string };
+export const isExamFillStatusRequest = (m: unknown): m is ExamFillStatusRequest =>
+  typeof m === 'object' && m !== null && (m as { type?: unknown }).type === 'EXAM_FILL_STATUS' && typeof (m as { visitId?: unknown }).visitId === 'string';
+
+/** Side panel / web app -> background: take the saved mark back (the exam was not really saved). */
+export interface UndoExamSavedRequest {
+  type: 'UNDO_EXAM_SAVED';
+  visitId: string;
+}
+export type UndoExamSavedResponse = { ok: true } | { ok: false; error: string };
+export const isUndoExamSavedRequest = (m: unknown): m is UndoExamSavedRequest =>
+  typeof m === 'object' && m !== null && (m as { type?: unknown }).type === 'UNDO_EXAM_SAVED' && typeof (m as { visitId?: unknown }).visitId === 'string';
 
 /**
  * Background -> Eyefinity tab (Edit Exam): wait for the form, add the missing Procedure/PQRS rows, and resolve the provider

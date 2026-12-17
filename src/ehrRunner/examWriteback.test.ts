@@ -52,6 +52,9 @@ describe('fillExam', () => {
     expect(sent.map((m) => m.type)).toEqual(['DETECT_FORM', 'PREPARE_EXAM', 'CAPTURE_SCHEMA', 'APPLY_FILL']);
     // Only rows that have a value are worth flagging when they were not found.
     expect(r.ok && r.report.notBound).toEqual(['pqrs.cpt']);
+    // The values sent to the form come back, with the provider as resolved.
+    expect(r.ok && r.values).toEqual(apply.response.values);
+    expect(r.ok && r.values.provider).toBe('Dr. Priya Bhuta');
   });
 
   it('drops an unmatched provider and reports why', async () => {
@@ -70,7 +73,7 @@ describe('fillExam', () => {
     expect((sent[0] as { response: { values: Record<string, unknown> } }).response.values).not.toHaveProperty('provider');
   });
 
-  it('opens the exam in the visit\'s own tab, never the calendar tab', async () => {
+  it('opens the exam in the visit\'s own window, never the calendar tab', async () => {
     const openTab = vi.fn(async () => 5);
     await fillExam(deps({ openTab }).d, 'v1');
     expect(openTab).toHaveBeenCalledWith('v1', examUrl('37'));

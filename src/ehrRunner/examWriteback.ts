@@ -5,7 +5,7 @@ import type { CaptureSchemaResponse, ApplyFillResponse, DetectFormResponse, Fill
 export interface ExamWritebackDeps {
   fetchExamForm: (visitId: string) => Promise<ExamForm>;
   /**
-   * Opens the page in the visit's own exam tab (made on first use, reused after) and brings it forward. Never the
+   * Opens the page in the visit's own exam window (made on first use, reused after) and brings it forward. Never the
    * calendar tab: calendar sync, bookings and patient search keep running there.
    */
   openTab: (visitId: string, url: string) => Promise<number>;
@@ -30,13 +30,14 @@ export function isExamPageOf(url: string | undefined, externalPatientId: string)
 
 /**
  * Fills a finished doctor encounter into the Edit Exam page: read the values, open the page in its own
- * exam tab (the calendar tab is left alone), add the missing rows, fill. Never presses "Save and Price Exam"; the operator does.
+ * exam window (the calendar tab is left alone), add the missing rows, fill. Never presses "Save and Price Exam"; the operator does.
+ * The answer carries the values actually sent to the form, for the service once the exam is saved.
  */
 export async function fillExam(deps: ExamWritebackDeps, visitId: string, waitPageMs = 30_000): Promise<FillExamResponse> {
   try {
     const form = await deps.fetchExamForm(visitId);
     const tab = { id: await deps.openTab(visitId, examUrl(form.externalPatientId)) };
-    await deps.sleep(1500); // a tab already on this page still answers for the old copy until it reloads
+    await deps.sleep(1500); // a window already on this page still answers for the old copy until it reloads
     const deadline = deps.now() + waitPageMs;
     let ready = false;
     while (deps.now() < deadline && !ready) {
@@ -77,7 +78,7 @@ export async function fillExam(deps: ExamWritebackDeps, visitId: string, waitPag
 
     // Rows nobody asked for (the unused Procedure/PQRS rows, never added) are not worth the operator's attention.
     const wanted = (key: string) => values[key] !== undefined && values[key] !== null;
-    return { ok: true, report: { ...applied.report, notBound: applied.report.notBound.filter(wanted) }, problems };
+    return { ok: true, report: { ...applied.report, notBound: applied.report.notBound.filter(wanted) }, problems, values };
   } catch (error) {
     return { ok: false, error: error instanceof Error ? error.message : String(error) };
   }

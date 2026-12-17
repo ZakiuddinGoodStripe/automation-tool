@@ -1,8 +1,10 @@
 import { sendAppointments, signOut, testAppointmentsConnection, TOKEN_KEY, type FetchDeps, type SendDeps } from '../src/api/sendAppointments';
 import { listPendingRequests, markEhrConfirmation, markRequestCancelled, markRequestScheduled } from '../src/api/pendingRequests';
-import { fetchExamForm, listExamWriteback, markExamSaved } from '../src/api/examWriteback';
+import { fetchExamForm, listExamWriteback, markExamSaved, undoExamSaved } from '../src/api/examWriteback';
 import { fillExam } from '../src/ehrRunner/examWriteback';
 import { forgetExamTab, readExamTabs, setExamTab } from '../src/ehrRunner/examTabs';
+import { patchExamFill, readExamClicks, readExamFills, setExamClick, setExamFill } from '../src/ehrRunner/examFills';
+import { isSaveDone } from '../src/ehrRunner/examSaveDetect';
 import { fetchEyefinityLogin } from '../src/api/eyefinityLogin';
 import { loadSettings } from '../src/settings/settingsStore';
 import { createRunner, findEyefinityTab } from '../src/ehrRunner/runner';
@@ -24,6 +26,11 @@ import {
   isFetchExamWritebackRequest,
   isFillExamRequest,
   isMarkExamSavedRequest,
+  isExamSaveClickedMessage,
+  isExamFillStatusRequest,
+  isUndoExamSavedRequest,
+  type ExamFillStatusResponse,
+  type UndoExamSavedResponse,
   type FetchExamWritebackResponse,
   type MarkExamSavedResponse,
   isMarkRequestScheduledRequest,
@@ -228,6 +235,7 @@ export default defineBackground(() => {
   browser.alarms.create(HEAL_ALARM, { periodInMinutes: 1, delayInMinutes: 1 });
   browser.tabs.onRemoved.addListener((tabId) => {
     void forgetExamTab(tabId);
+    void setExamClick(tabId, null);
     void heal();
     void readWebappTabs().then((ids) => (ids.includes(tabId) ? connectDeps.writeIds(ids.filter((x) => x !== tabId)) : undefined));
   });
@@ -244,6 +252,29 @@ export default defineBackground(() => {
     })().catch(() => undefined); // the desk can still open the calendar by hand
   });
 
+  // An exam window that was clicked "Save and Price Exam" and has since left the unsaved new-exam page: tell the service.
+  // Unverified against live Eyefinity (see examSaveDetect.ts); the window is left open so the operator can see the priced exam.
+  browser.tabs.onUpdated.addListener((tabId, change, tab) => {
+    if (change.status !== 'complete') return;
+    void (async () => {
+      const clickedAt = (await readExamClicks())[tabId];
+      if (clickedAt === undefined) return;
+      const tabs = await readExamTabs();
+      const visitId = Object.keys(tabs).find((v) => tabs[v] === tabId);
+      if (visitId === undefined) return;
+      if (!isSaveDone({ clickedAt, now: Date.now(), url: tab.url })) return;
+      await setExamClick(tabId, null);
+      const fill = (await readExamFills())[visitId];
+      if (!fill || fill.savedAt !== undefined) return;
+      try {
+        await markExamSaved(visitId, fill.values, sendDeps);
+        await patchExamFill(visitId, { savedAt: Date.now(), savedBy: 'detected', saveError: undefined });
+      } catch (error) {
+        await patchExamFill(visitId, { saveError: errorMessage(error) });
+      }
+    })().catch(() => undefined); // the operator can still press "Saved in Eyefinity"
+  });
+
   // Installed or updated: Chrome leaves open web-app pages with the old bridge, which can no longer reach the extension.
   // Put a fresh copy into each, so the desk does not have to refresh (the old copy goes silent, see webapp-bridge.content.ts).
   browser.runtime.onInstalled.addListener(() => {
@@ -258,7 +289,20 @@ export default defineBackground(() => {
 
   runner.resume(); // the background restarted: carry on with anything left waiting
 
+  // Visits whose exam is being filled right now: a second request for the same visit is refused, not run alongside.
+  const filling = new Set<string>();
+
   browser.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+    // From the Edit Exam page: "Save and Price Exam" was clicked. Remembered only for a known exam window.
+    if (isExamSaveClickedMessage(message)) {
+      const tabId = _sender.tab?.id;
+      if (tabId !== undefined) {
+        void (async () => {
+          if (Object.values(await readExamTabs()).includes(tabId)) await setExamClick(tabId, Date.now());
+        })().catch(() => undefined);
+      }
+      return undefined;
+    }
     // A hidden Eyefinity tab has its own timers slowed down; this one is not, so the page's waits are timed here.
     if (isWakeAfterRequest(message)) {
       setTimeout(() => sendResponse(true), Math.min(Math.max(message.ms, 0), 5000));
@@ -458,12 +502,17 @@ export default defineBackground(() => {
     }
 
     if (isFillExamRequest(message)) {
-      // From the side panel's "Open exam and fill": fills Edit Exam only; the operator presses Save and Price Exam.
+      // From the side panel's "Fill exam in Eyefinity": fills Edit Exam only; the operator presses Save and Price Exam.
+      if (filling.has(message.visitId)) {
+        sendResponse({ ok: false, error: 'This exam is already being filled.' });
+        return undefined;
+      }
+      filling.add(message.visitId);
       fillExam(
         {
           fetchExamForm: (visitId) => fetchExamForm(visitId, sendDeps),
           openTab: async (visitId, url) => {
-            // The visit's own tab when it is still open (a second fill reloads it), else a new one in the operator's window.
+            // The visit's own window when it is still open (a second fill reloads it), else a new popup window of its own.
             const known = (await readExamTabs())[visitId];
             const open = known === undefined ? null : await browser.tabs.get(known).catch(() => null);
             if (open?.id) {
@@ -471,7 +520,7 @@ export default defineBackground(() => {
               if (open.windowId !== undefined) await browser.windows.update(open.windowId, { focused: true });
               return open.id;
             }
-            const created = await browser.tabs.create({ url, active: true });
+            const created = (await browser.windows.create({ url, type: 'popup', width: 1280, height: 860, focused: true }))!.tabs![0]!;
             await setExamTab(visitId, created.id!);
             return created.id!;
           },
@@ -481,17 +530,48 @@ export default defineBackground(() => {
           now: () => Date.now(),
         },
         message.visitId,
-      ).then(sendResponse);
+      )
+        .then(async (res) => {
+          if (res.ok) await setExamFill(message.visitId, { report: res.report, problems: res.problems, values: res.values, filledAt: Date.now() });
+          return res;
+        })
+        .finally(() => filling.delete(message.visitId))
+        .then(sendResponse);
       return true;
     }
 
     if (isMarkExamSavedRequest(message)) {
       (async (): Promise<MarkExamSavedResponse> => {
         try {
-          await markExamSaved(message.visitId, sendDeps);
-          // Done with its exam tab: close it (onRemoved forgets it). Already closed by the operator is fine.
+          const fill = (await readExamFills())[message.visitId];
+          await markExamSaved(message.visitId, fill?.values, sendDeps);
+          await patchExamFill(message.visitId, { savedAt: Date.now(), savedBy: 'operator', saveError: undefined });
+          // Done with its exam window: close it (onRemoved forgets it). Already closed by the operator is fine.
           const tabId = (await readExamTabs())[message.visitId];
           if (tabId !== undefined) await browser.tabs.remove(tabId).catch(() => undefined);
+          return { ok: true };
+        } catch (error) {
+          return { ok: false, error: errorMessage(error) };
+        }
+      })().then(sendResponse);
+      return true;
+    }
+
+    if (isExamFillStatusRequest(message)) {
+      // Never the values: they are only for the service.
+      (async (): Promise<ExamFillStatusResponse> => {
+        const fill = (await readExamFills())[message.visitId];
+        if (!fill) return { ok: true, state: null };
+        return { ok: true, state: { report: fill.report, problems: fill.problems, savedAt: fill.savedAt, saveError: fill.saveError } };
+      })().then(sendResponse, (error) => sendResponse({ ok: false, error: errorMessage(error) }));
+      return true;
+    }
+
+    if (isUndoExamSavedRequest(message)) {
+      (async (): Promise<UndoExamSavedResponse> => {
+        try {
+          await undoExamSaved(message.visitId, sendDeps);
+          await patchExamFill(message.visitId, { savedAt: undefined, savedBy: undefined, saveError: undefined });
           return { ok: true };
         } catch (error) {
           return { ok: false, error: errorMessage(error) };

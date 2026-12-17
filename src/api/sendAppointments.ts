@@ -164,7 +164,7 @@ export async function call(
   target: { base: string; token?: string },
   path: string,
   deps: FetchDeps,
-  init: { method: 'GET' | 'POST'; body?: unknown },
+  init: { method: 'GET' | 'POST' | 'DELETE'; body?: unknown },
 ): Promise<Response> {
   const timeoutMs = deps.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   const controller = new AbortController();

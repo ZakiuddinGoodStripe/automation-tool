@@ -4,8 +4,11 @@ export interface ExamWritebackItem {
   visitId: string;
   patientName: string;
   visitDate: string;
-  externalPatientId: string;
+  /** null when the visit has no Eyefinity patient id; `problem` then says why it cannot be filled. */
+  externalPatientId: string | null;
   status: string;
+  /** Set: this exam cannot be filled; show it instead of the fill button. */
+  problem: string | null;
 }
 
 export interface ExamForm {
@@ -41,6 +44,11 @@ export async function fetchExamForm(visitId: string, deps: SendDeps): Promise<Ex
   const res = await call(target, formPath(visitId), deps, { method: 'GET' });
   await rejectToken(res, deps);
   if (res.status === 404) throw new SendAppointmentsError('The service has no finished exam for this visit. Press Refresh.');
+  if (res.status === 409) {
+    // ApiResults.Conflict: { statusCode, errorMessage }, e.g. not checked out yet or already saved.
+    const message = await res.json().then((b: { errorMessage?: unknown } | null) => (typeof b?.errorMessage === 'string' ? b.errorMessage : ''), () => '');
+    throw new SendAppointmentsError(message || 'The service will not give this exam out now (HTTP 409). Press Refresh.');
+  }
   if (!res.ok) throw new SendAppointmentsError(`Could not read the exam (HTTP ${res.status}).`);
   try {
     const body = (await res.json()) as Partial<ExamForm> | null;
@@ -53,11 +61,20 @@ export async function fetchExamForm(visitId: string, deps: SendDeps): Promise<Ex
   }
 }
 
-/** Tells the service the operator saved this exam in Eyefinity. Safe to repeat. */
-export async function markExamSaved(visitId: string, deps: SendDeps): Promise<void> {
+/** Tells the service this exam was saved in Eyefinity, with the form values ChartFill filled when it has them. Safe to repeat. */
+export async function markExamSaved(visitId: string, written: Record<string, unknown> | undefined, deps: SendDeps): Promise<void> {
   const target = await prepare(deps);
-  const res = await call(target, savedPath(visitId), deps, { method: 'POST' });
+  const res = await call(target, savedPath(visitId), deps, { method: 'POST', ...(written ? { body: { written } } : {}) });
   await rejectToken(res, deps);
   if (res.status === 404) throw new SendAppointmentsError('The service no longer has this exam. Press Refresh.');
   if (!res.ok) throw new SendAppointmentsError(`The service did not accept the update (HTTP ${res.status}). Press the button again.`);
+}
+
+/** Takes the saved mark back (the exam was not really saved). */
+export async function undoExamSaved(visitId: string, deps: SendDeps): Promise<void> {
+  const target = await prepare(deps);
+  const res = await call(target, savedPath(visitId), deps, { method: 'DELETE' });
+  await rejectToken(res, deps);
+  if (res.status === 404) throw new SendAppointmentsError('The service no longer has this exam. Press Refresh.');
+  if (!res.ok) throw new SendAppointmentsError(`The service did not undo the update (HTTP ${res.status}). Press Undo again.`);
 }

@@ -2,6 +2,8 @@ import {
   isBookInEhrRequest,
   isFillExamRequest,
   isMarkExamSavedRequest,
+  isExamFillStatusRequest,
+  isUndoExamSavedRequest,
   isEhrTaskStatusRequest,
   isLinkSessionRequest,
   isLinkStatusRequest,
@@ -12,6 +14,8 @@ import {
   type BookInEhrResponse,
   type FillExamResponse,
   type MarkExamSavedResponse,
+  type ExamFillStatusResponse,
+  type UndoExamSavedResponse,
   type EhrStatusResponse,
   type EhrTaskStatusResponse,
   type LinkSessionResponse,
@@ -112,7 +116,24 @@ export default defineContentScript({
           .catch(() => post({ type: 'READ_DAY_RESULT', id: data.id, response: { ok: false, error: noAnswer() } }));
         return;
       }
-      // A finished visit's exam into Eyefinity: fill it in a tab of its own, then (once the operator saved it) mark it.
+      // What the extension remembers of a visit's exam fill, and taking the saved mark back.
+      if (data.type === 'EXAM_STATUS' || data.type === 'UNDO_EXAM_SAVED') {
+        const visitId = (data as { visitId?: unknown }).visitId;
+        const id = typeof visitId === 'number' ? String(visitId) : visitId;
+        const status = data.type === 'EXAM_STATUS';
+        const request = { type: status ? 'EXAM_FILL_STATUS' : 'UNDO_EXAM_SAVED', visitId: id };
+        const result = `${data.type}_RESULT`;
+        if (!(status ? isExamFillStatusRequest(request) : isUndoExamSavedRequest(request))) {
+          post({ type: result, id: data.id, response: { ok: false, error: 'The request was malformed.' } });
+          return;
+        }
+        browser.runtime
+          .sendMessage(request)
+          .then((response: ExamFillStatusResponse | UndoExamSavedResponse) => post({ type: result, id: data.id, response }))
+          .catch(() => post({ type: result, id: data.id, response: { ok: false, error: noAnswer() } }));
+        return;
+      }
+      // A finished visit's exam into Eyefinity: fill it in a window of its own, then (once saved) mark it.
       if (data.type === 'FILL_EXAM' || data.type === 'MARK_EXAM_SAVED') {
         const visitId = (data as { visitId?: unknown }).visitId;
         const request = { type: data.type, visitId: typeof visitId === 'number' ? String(visitId) : visitId };

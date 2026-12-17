@@ -66,7 +66,8 @@ export interface ApplyOptions {
 type FillElement = HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement;
 
 const DEFAULT_WAIT_ENABLED_MS = 3000;
-const DEFAULT_OPTIONS_WAIT_MS = 2000;
+// Eyefinity can take seconds to name the entries when its tab is in the background (seen live 2026-12-18).
+const DEFAULT_OPTIONS_WAIT_MS = 8000;
 const POLL_MS = 50;
 
 const TRUE_WORDS = new Set(['true', 'yes', 'y', '1', 'on', 'checked']);
@@ -101,6 +102,9 @@ function isPlaceholder(option: HTMLOptionElement | undefined): boolean {
 /** Looks up what another field in this batch is being filled with, e.g. the ICD-10 code behind pointer "A". */
 type Lookup = (key: string) => FieldValue | undefined;
 
+/** The option value now selected in another field of this batch, e.g. diagnosis box A's internal id. */
+type ValueOf = (key: string) => string | undefined;
+
 /** First word of option text: "A - H40.1131 ..." -> "A"; "H40.1131 - ..." -> "H40.1131". */
 function leadingToken(text: string): string {
   return text.trim().split(/[^A-Za-z0-9.]+/)[0] ?? '';
@@ -119,6 +123,7 @@ function matchOptions(
   wanted: string,
   driver: FieldDriver = 'text',
   lookup?: Lookup,
+  valueOf?: ValueOf,
 ): HTMLOptionElement[] {
   const w = wanted.trim().toLowerCase();
   if (w === '') return [];
@@ -127,7 +132,12 @@ function matchOptions(
     const byLetter = options.filter((o) => leadingToken(o.text).toUpperCase() === letter || o.value.toUpperCase() === letter);
     if (byLetter.length > 0) return byLetter;
     const icd = lookup?.(`diagnosis.${letter}`);
-    return typeof icd === 'string' && icd.trim() !== '' ? options.filter((o) => textHasCode(o.text, icd)) : [];
+    const byCode = typeof icd === 'string' && icd.trim() !== '' ? options.filter((o) => textHasCode(o.text, icd)) : [];
+    if (byCode.length > 0) return byCode;
+    // Eyefinity gives each entry the internal id of the diagnosis it stands for, and can show an entry with no text
+    // (seen live: ", H00.019"). Match that id to what the letter's diagnosis box holds now.
+    const id = valueOf?.(`diagnosis.${letter}`);
+    return id && id !== '0' ? options.filter((o) => o.value === id) : [];
   }
   return options.filter((o) => {
     const text = o.text.trim().toLowerCase();
@@ -177,6 +187,12 @@ export async function applyWrites(
   const optionsWaitMs = options.optionsWaitMs ?? DEFAULT_OPTIONS_WAIT_MS;
   const byKey = new Map(writes.map((w) => [w.key, w.value]));
   const lookup: Lookup = (key) => byKey.get(key);
+  const selectorOf = new Map(writes.map((w) => [w.key, w.field.selector]));
+  const valueOf: ValueOf = (key) => {
+    const selector = selectorOf.get(key);
+    const el = selector ? resolve(doc, selector) : null;
+    return el && el.tagName.toLowerCase() === 'select' ? (el as HTMLSelectElement).value : undefined;
+  };
   const results: FieldResult[] = [];
   const record = (result: FieldResult) => {
     results.push(result);
@@ -288,7 +304,7 @@ export async function applyWrites(
           let missing = false;
           let ambiguous = false;
           for (const w of wanted) {
-            const hits = matchOptions(Array.from(select.options), w, field.driver, lookup);
+            const hits = matchOptions(Array.from(select.options), w, field.driver, lookup, valueOf);
             if (hits.length === 0) missing = true;
             else if (hits.length > 1) ambiguous = true;
             else picked.push(hits[0]!);
@@ -305,7 +321,10 @@ export async function applyWrites(
           }
         }
         if (!resolved.ok) {
-          record({ ...base, status: 'invalid', value: toText(value) });
+          // Say why and what the list held, so a refusal on the live page can be told apart without its DOM.
+          const why = resolved.ambiguous ? 'matches more than one entry' : 'not in the list';
+          const list = Array.from(select.options).map((o) => o.text.trim()).join(', ') || 'empty';
+          record({ ...base, status: 'invalid', value: `${toText(value)}: ${why} (list: ${list})` });
           continue;
         }
         all = Array.from(select.options);

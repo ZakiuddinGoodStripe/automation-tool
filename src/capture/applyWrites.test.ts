@@ -263,6 +263,23 @@ describe('pointer driver', () => {
     expect(selected).toEqual(['1', '2']);
   });
 
+  it('falls back to the diagnosis box value when an entry shows no text (seen live on Eyefinity)', async () => {
+    // Live 2026-12-18: the row list read ", H00.019" - A's entry was there (value 352, as in box A) but blank.
+    const doc = docFromHtml(
+      `<select id="diagCodeA"><option value=""></option><option value="352" selected>H00.016 - Hordeolum externum left eye</option></select>` +
+        `<select id="diagCodeB"><option value=""></option><option value="353" selected>H00.019 - Hordeolum externum unspecified eye</option></select>` +
+        rowHtml('<option value="352"></option><option value="353">H00.019</option>'),
+    );
+    const { results } = await applyWrites(doc, [
+      write('diagnosis.A', '#diagCodeA', 'H00.016'),
+      write('diagnosis.B', '#diagCodeB', 'H00.019'),
+      write('exam.diagnoses', '#rowdiag', ['A', 'B'], pointer),
+    ]);
+    expect(results.find((r) => r.key === 'exam.diagnoses')).toMatchObject({ status: 'filled', value: 'A, B' });
+    const selected = Array.from((doc.getElementById('rowdiag') as HTMLSelectElement).selectedOptions).map((o) => o.value);
+    expect(selected).toEqual(['352', '353']);
+  });
+
   it('refuses a letter that has no diagnosis behind it, after a short wait', async () => {
     const doc = docFromHtml(rowHtml(letterOptions));
     const started = Date.now();

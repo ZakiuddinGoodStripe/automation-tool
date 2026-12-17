@@ -2,7 +2,7 @@
   "name": "automation-extension",
   "description": "ChartFill: keeps the front desk's appointments in step between the scheduling web app and the practice-management system.",
   "private": true,
-  "version": "1.0.3",
+  "version": "1.0.4",
   "type": "module",
   "scripts": {
     "dev": "wxt",

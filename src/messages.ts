@@ -5,6 +5,7 @@ import type { SendAppointmentsResult } from './api/sendAppointments';
 import type { PendingRequest } from './appointments/pendingRequests';
 import type { PatientHit, PatientQuery } from './patientSearch/patientSearch';
 import type { ShadedTime } from './calendar/openSlot';
+import type { ExamWritebackItem } from './api/examWriteback';
 
 export interface DetectFormRequest {
   type: 'DETECT_FORM';
@@ -541,3 +542,48 @@ export interface WakeAfterRequest {
 }
 export const isWakeAfterRequest = (m: unknown): m is WakeAfterRequest =>
   typeof m === 'object' && m !== null && (m as { type?: unknown }).type === 'WAKE_AFTER' && typeof (m as { ms?: unknown }).ms === 'number';
+
+/** Side panel -> background: the finished exams waiting to be written into Eyefinity. */
+export interface FetchExamWritebackRequest {
+  type: 'FETCH_EXAM_WRITEBACK';
+}
+export type FetchExamWritebackResponse = { ok: true; items: ExamWritebackItem[] } | { ok: false; error: string };
+export const isFetchExamWritebackRequest = (m: unknown): m is FetchExamWritebackRequest =>
+  typeof m === 'object' && m !== null && (m as { type?: unknown }).type === 'FETCH_EXAM_WRITEBACK';
+
+/**
+ * Side panel -> background: open this visit's Edit Exam page in the operator's Eyefinity tab and fill it. Never presses
+ * "Save and Price Exam"; the operator reviews and does that.
+ */
+export interface FillExamRequest {
+  type: 'FILL_EXAM';
+  visitId: string;
+}
+export type FillExamResponse = { ok: true; report: FillReport; problems: string[] } | { ok: false; error: string };
+export const isFillExamRequest = (m: unknown): m is FillExamRequest =>
+  typeof m === 'object' && m !== null && (m as { type?: unknown }).type === 'FILL_EXAM' && typeof (m as { visitId?: unknown }).visitId === 'string';
+
+/** Side panel -> background: the operator saved this exam in Eyefinity; tell the service. */
+export interface MarkExamSavedRequest {
+  type: 'MARK_EXAM_SAVED';
+  visitId: string;
+}
+export type MarkExamSavedResponse = { ok: true } | { ok: false; error: string };
+export const isMarkExamSavedRequest = (m: unknown): m is MarkExamSavedRequest =>
+  typeof m === 'object' && m !== null && (m as { type?: unknown }).type === 'MARK_EXAM_SAVED' && typeof (m as { visitId?: unknown }).visitId === 'string';
+
+/**
+ * Background -> Eyefinity tab (Edit Exam): wait for the form, add the missing Procedure/PQRS rows, and resolve the provider
+ * name the server sent to the one matching Provider option. Fills nothing else.
+ */
+export interface PrepareExamRequest {
+  type: 'PREPARE_EXAM';
+  provider?: string;
+  procedureRows: number;
+  pqrsRows: number;
+}
+export type PrepareExamResponse =
+  | { ok: true; provider?: { ok: true; text: string } | { ok: false; problem: string }; problems: string[] }
+  | { ok: false; error: string };
+export const isPrepareExamRequest = (m: unknown): m is PrepareExamRequest =>
+  typeof m === 'object' && m !== null && (m as { type?: unknown }).type === 'PREPARE_EXAM';

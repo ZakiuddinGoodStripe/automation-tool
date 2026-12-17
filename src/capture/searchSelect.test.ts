@@ -15,7 +15,7 @@ const catalog: CatalogEntry[] = [
   { code: 'Z99.9', description: 'Duplicate entry two' },
 ];
 
-function setup(opts: { delayMs?: number; format?: typeof codeLast } = {}) {
+function setup(opts: { delayMs?: number; format?: typeof codeLast; missFirst?: boolean } = {}) {
   const doc = new JSDOM(`<body>${searchSelectHtml('diagCodeA')}</body>`).window.document;
   installSearchSelect(doc, 'diagCodeA', catalog, opts);
   return { doc, select: doc.getElementById('diagCodeA') as HTMLSelectElement };
@@ -41,6 +41,12 @@ describe('fillSearchSelect', () => {
     expect(out).toEqual({ status: 'filled', text: 'H40.1131 - Primary open-angle glaucoma, bilateral, mild stage' });
     expect(select.options[select.selectedIndex]!.text).toContain('H40.1131');
     expect(changes).toBe(1);
+  });
+
+  it('sends the search again when the box ignored the first one', async () => {
+    const { select } = setup({ missFirst: true });
+    const out = await fillSearchSelect(select, 'H40.1131');
+    expect(out).toEqual({ status: 'filled', text: 'H40.1131 - Primary open-angle glaucoma, bilateral, mild stage' });
   });
 
   it('does not pick a longer code that shares the start', async () => {
@@ -118,5 +124,25 @@ describe('search driver in the fill engine', () => {
     );
     expect(results[0]?.status).toBe('invalid');
     expect(results[1]).toMatchObject({ status: 'invalid', value: expect.stringMatching(/No result for Q00\.0/) });
+  });
+});
+
+describe('fillSearchSelect on bare li results', () => {
+  it('clicks the li when a result has no link inside', async () => {
+    const doc = new JSDOM(`<body>${searchSelectHtml('diagCodeA')}</body>`).window.document;
+    const select = doc.getElementById('diagCodeA') as HTMLSelectElement;
+    const wrapper = select.closest('.bootstrap-select') as HTMLElement;
+    wrapper.querySelector('button.dropdown-toggle')!.addEventListener('click', () => wrapper.classList.toggle('show'));
+    wrapper.querySelector('.bs-searchbox input')!.addEventListener('keyup', () => {
+      const li = doc.createElement('li');
+      li.textContent = 'H52.13 - Myopia, bilateral';
+      li.addEventListener('click', () => {
+        select.add(new doc.defaultView!.Option(li.textContent!, '90210'));
+        select.value = '90210';
+      });
+      wrapper.querySelector('ul')!.appendChild(li);
+    });
+    const out = await fillSearchSelect(select, 'H52.13');
+    expect(out).toEqual({ status: 'filled', text: 'H52.13 - Myopia, bilateral' });
   });
 });

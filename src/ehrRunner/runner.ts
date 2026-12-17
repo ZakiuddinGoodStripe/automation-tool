@@ -35,6 +35,7 @@ import {
 } from '../appointments/pendingRequests';
 import { clinicDayKey, parseDateKey, toDateKey, type Appointment } from '../appointments/appointments';
 import type { SyncOutcome } from './calendarSync';
+import { readExamTabs } from './examTabs';
 import { EMPTY_RUN_STATE, RUN_LOG_KEY, RUN_STATE_KEY, restoreRunState, STAGE_REQUESTS_KEY, STAGES_KEY, SYNC_JOB, type Note, type RunState, type Stage } from './runState';
 
 // The Eyefinity runner, in the background: does each request's Eyefinity task start to finish, one at a time, whether
@@ -123,8 +124,10 @@ function unsetField(r: PendingRequest, report: FillReport): string {
 /** An Eyefinity tab, counting one still loading its first page (its `url` is empty until then, only `pendingUrl` is set). */
 export const isEyefinityTab = (t: { url?: string; pendingUrl?: string }) => (t.url || t.pendingUrl || '').startsWith('https://pm.eyefinity.com/');
 
+/** The Eyefinity tab the calendar work drives: never a tab opened for an exam fill. */
 export async function findEyefinityTab(): Promise<{ id: number; windowId?: number; active: boolean } | null> {
-  const tabs = (await browser.tabs.query({})).filter(isEyefinityTab);
+  const examTabIds = Object.values(await readExamTabs());
+  const tabs = (await browser.tabs.query({})).filter((t) => isEyefinityTab(t) && !examTabIds.includes(t.id ?? -1));
   const tab = tabs.find((t) => t.active) ?? tabs[0];
   return tab?.id ? { id: tab.id, windowId: tab.windowId, active: Boolean(tab.active) } : null;
 }

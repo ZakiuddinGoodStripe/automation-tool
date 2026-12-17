@@ -1,5 +1,7 @@
 import {
   isBookInEhrRequest,
+  isFillExamRequest,
+  isMarkExamSavedRequest,
   isEhrTaskStatusRequest,
   isLinkSessionRequest,
   isLinkStatusRequest,
@@ -8,6 +10,8 @@ import {
   isReadEhrDayRequest,
   isSearchEhrPatientsRequest,
   type BookInEhrResponse,
+  type FillExamResponse,
+  type MarkExamSavedResponse,
   type EhrStatusResponse,
   type EhrTaskStatusResponse,
   type LinkSessionResponse,
@@ -106,6 +110,21 @@ export default defineContentScript({
           .sendMessage(request)
           .then((response: ReadEhrDayResponse) => post({ type: 'READ_DAY_RESULT', id: data.id, response }))
           .catch(() => post({ type: 'READ_DAY_RESULT', id: data.id, response: { ok: false, error: noAnswer() } }));
+        return;
+      }
+      // A finished visit's exam into Eyefinity: fill it in a tab of its own, then (once the operator saved it) mark it.
+      if (data.type === 'FILL_EXAM' || data.type === 'MARK_EXAM_SAVED') {
+        const visitId = (data as { visitId?: unknown }).visitId;
+        const request = { type: data.type, visitId: typeof visitId === 'number' ? String(visitId) : visitId };
+        const result = `${data.type}_RESULT`;
+        if (!(data.type === 'FILL_EXAM' ? isFillExamRequest(request) : isMarkExamSavedRequest(request))) {
+          post({ type: result, id: data.id, response: { ok: false, error: 'The request was malformed.' } });
+          return;
+        }
+        browser.runtime
+          .sendMessage(request)
+          .then((response: FillExamResponse | MarkExamSavedResponse) => post({ type: result, id: data.id, response }))
+          .catch(() => post({ type: result, id: data.id, response: { ok: false, error: noAnswer() } }));
         return;
       }
       if (data.type === 'BOOK') {

@@ -9,9 +9,11 @@ import { buildRequest, extractContext } from '../src/capture/buildRequest';
 import { planWriteBack } from '../src/capture/planWriteBack';
 import { applyWrites } from '../src/capture/applyWrites';
 import type { CapturedField, FieldRequest } from '../src/capture/types';
+import { prepareExam } from '../src/forms/examRows';
 import { pickableRow, readResultRows } from '../src/patientSearch/pickRow';
 import {
   isApplyFillRequest,
+  isPrepareExamRequest,
   isCaptureSchemaRequest,
   isDetectFormRequest,
   isClickNewPatientRequest,
@@ -395,6 +397,12 @@ export default defineContentScript({
           }
           sendResponse({ ok: false, error: 'The Add Appointment dialog did not close. Close it yourself without saving, then press Stop this booking again.' } satisfies CloseApptDialogResponse);
         })();
+        return true;
+      }
+
+      // Edit Exam: wait for the form, add the Procedure/PQRS rows the fill needs, resolve the provider's name.
+      if (isPrepareExamRequest(message)) {
+        prepareExam(document, message).then(sendResponse, (error) => sendResponse({ ok: false, error: error instanceof Error ? error.message : String(error) }));
         return true;
       }
 

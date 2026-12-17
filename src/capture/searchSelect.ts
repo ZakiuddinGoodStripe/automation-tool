@@ -13,6 +13,8 @@ export type SearchOutcome =
 
 const DEFAULT_TIMEOUT_MS = 6000;
 const DEFAULT_POLL_MS = 50;
+/** Eyefinity's next diagnosis box can ignore a search sent the moment it is revealed (seen live): ask again this often. */
+const RESEND_MS = 1000;
 const NON_CODE = /[\s,;:()\-–—/]+/;
 
 /** "E11.9", "e119" and "E 11.9" are the same ICD-10 code. */
@@ -61,15 +63,20 @@ export async function fillSearchSelect(
   };
 
   if (!wrapper.classList.contains('show')) toggle.click();
-  setNativeValue(search, code);
-  search.dispatchEvent(new view.Event('input', { bubbles: true }));
-  search.dispatchEvent(new view.KeyboardEvent('keyup', { bubbles: true, key: code.slice(-1) }));
+  const ask = () => {
+    setNativeValue(search, code);
+    search.dispatchEvent(new view.Event('input', { bubbles: true }));
+    search.dispatchEvent(new view.KeyboardEvent('keyup', { bubbles: true, key: code.slice(-1) }));
+  };
+  ask();
+  let askedAt = Date.now();
 
   const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   const pollMs = options.pollMs ?? DEFAULT_POLL_MS;
   const deadline = Date.now() + timeoutMs;
   for (;;) {
-    const results = Array.from(wrapper.querySelectorAll<HTMLAnchorElement>('.inner li:not(.disabled) a[role="option"]'));
+    // Each result is an li (with an a[role=option] inside in bootstrap-select 1.13+); click the link when there is one.
+    const results = Array.from(wrapper.querySelectorAll<HTMLElement>('.inner li:not(.disabled)')).map((li) => li.querySelector<HTMLElement>('a') ?? li);
     const hits = results.filter((a) => textHasCode(a.textContent ?? '', code));
     if (hits.length === 1) {
       hits[0]!.click();
@@ -82,6 +89,10 @@ export async function fillSearchSelect(
     if (Date.now() >= deadline) {
       close();
       return { status: 'invalid', note: `No result for ${code} (${results.length} shown).` };
+    }
+    if (Date.now() - askedAt >= RESEND_MS) {
+      ask();
+      askedAt = Date.now();
     }
     await sleep(pollMs);
   }

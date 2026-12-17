@@ -7,6 +7,7 @@ import { EMPTY_RUN_STATE, readRunState, RUN_STATE_KEY, STAGES_KEY, SYNC_JOB, typ
 import type { Settings } from '@/src/settings/settings';
 import { FieldReport } from './ResultRow';
 import { connectWebapp, showEyefinity, type Connection } from './connection';
+import ExamsToWrite from './ExamsToWrite';
 import { Chip, Icon, Keys } from './ui';
 
 async function getActiveTabId(): Promise<number> {
@@ -380,6 +381,7 @@ function PendingView({ settings, conn, onCount, onSettings }: { settings: Settin
             })}
         </div>
       )}
+      <ExamsToWrite />
     </section>
   );
 }

@@ -1,8 +1,11 @@
 import { sendAppointments, signOut, testAppointmentsConnection, TOKEN_KEY, type FetchDeps, type SendDeps } from '../src/api/sendAppointments';
 import { listPendingRequests, markEhrConfirmation, markRequestCancelled, markRequestScheduled } from '../src/api/pendingRequests';
+import { fetchExamForm, listExamWriteback, markExamSaved } from '../src/api/examWriteback';
+import { fillExam } from '../src/ehrRunner/examWriteback';
+import { forgetExamTab, readExamTabs, setExamTab } from '../src/ehrRunner/examTabs';
 import { fetchEyefinityLogin } from '../src/api/eyefinityLogin';
 import { loadSettings } from '../src/settings/settingsStore';
-import { createRunner, findEyefinityTab, isEyefinityTab } from '../src/ehrRunner/runner';
+import { createRunner, findEyefinityTab } from '../src/ehrRunner/runner';
 import { runCalendarSync } from '../src/ehrRunner/calendarSync';
 import { RUN_LOG_KEY } from '../src/ehrRunner/runState';
 import { EMPTY_CONNECTION, isStuck, keepConnected, STUCK_TEXT, type ConnectionState } from '../src/login/keepConnected';
@@ -18,6 +21,11 @@ import {
   type ReadDayResponse,
   type ReadEhrDayResponse,
   isFetchPendingRequestsRequest,
+  isFetchExamWritebackRequest,
+  isFillExamRequest,
+  isMarkExamSavedRequest,
+  type FetchExamWritebackResponse,
+  type MarkExamSavedResponse,
   isMarkRequestScheduledRequest,
   isEhrStatusRequest,
   isSearchEhrPatientsRequest,
@@ -80,7 +88,8 @@ function heal() {
     readState: readConnection,
     writeState: (state) => browser.storage.session.set({ [CONNECTION_KEY]: state }),
     findTab: async () => {
-      const tab = (await browser.tabs.query({})).find(isEyefinityTab);
+      const found = await findEyefinityTab(); // the calendar tab, never an exam tab
+      const tab = found ? await browser.tabs.get(found.id).catch(() => null) : null;
       return tab?.id ? { id: tab.id, url: tab.url || tab.pendingUrl } : null;
     },
     openWindow: async () => void (await openEyefinityWindow(false)),
@@ -218,6 +227,7 @@ export default defineBackground(() => {
   // Every minute, and as soon as a tab closes: Eyefinity's window reopened and signed in again if needed.
   browser.alarms.create(HEAL_ALARM, { periodInMinutes: 1, delayInMinutes: 1 });
   browser.tabs.onRemoved.addListener((tabId) => {
+    void forgetExamTab(tabId);
     void heal();
     void readWebappTabs().then((ids) => (ids.includes(tabId) ? connectDeps.writeIds(ids.filter((x) => x !== tabId)) : undefined));
   });
@@ -429,6 +439,60 @@ export default defineBackground(() => {
       (async (): Promise<FetchPendingRequestsResponse> => {
         try {
           return { ok: true, requests: await listPendingRequests(sendDeps) };
+        } catch (error) {
+          return { ok: false, error: errorMessage(error) };
+        }
+      })().then(sendResponse);
+      return true;
+    }
+
+    if (isFetchExamWritebackRequest(message)) {
+      (async (): Promise<FetchExamWritebackResponse> => {
+        try {
+          return { ok: true, items: await listExamWriteback(sendDeps) };
+        } catch (error) {
+          return { ok: false, error: errorMessage(error) };
+        }
+      })().then(sendResponse);
+      return true;
+    }
+
+    if (isFillExamRequest(message)) {
+      // From the side panel's "Open exam and fill": fills Edit Exam only; the operator presses Save and Price Exam.
+      fillExam(
+        {
+          fetchExamForm: (visitId) => fetchExamForm(visitId, sendDeps),
+          openTab: async (visitId, url) => {
+            // The visit's own tab when it is still open (a second fill reloads it), else a new one in the operator's window.
+            const known = (await readExamTabs())[visitId];
+            const open = known === undefined ? null : await browser.tabs.get(known).catch(() => null);
+            if (open?.id) {
+              await browser.tabs.update(open.id, { url, active: true });
+              if (open.windowId !== undefined) await browser.windows.update(open.windowId, { focused: true });
+              return open.id;
+            }
+            const created = await browser.tabs.create({ url, active: true });
+            await setExamTab(visitId, created.id!);
+            return created.id!;
+          },
+          tabUrl: async (tabId) => (await browser.tabs.get(tabId).catch(() => null))?.url,
+          send: (tabId, m) => browser.tabs.sendMessage(tabId, m),
+          sleep: (ms) => new Promise<void>((r) => setTimeout(r, ms)),
+          now: () => Date.now(),
+        },
+        message.visitId,
+      ).then(sendResponse);
+      return true;
+    }
+
+    if (isMarkExamSavedRequest(message)) {
+      (async (): Promise<MarkExamSavedResponse> => {
+        try {
+          await markExamSaved(message.visitId, sendDeps);
+          // Done with its exam tab: close it (onRemoved forgets it). Already closed by the operator is fine.
+          const tabId = (await readExamTabs())[message.visitId];
+          if (tabId !== undefined) await browser.tabs.remove(tabId).catch(() => undefined);
+          return { ok: true };
         } catch (error) {
           return { ok: false, error: errorMessage(error) };
         }

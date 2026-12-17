@@ -25,7 +25,8 @@ export function installSearchSelect(
   doc: Document,
   id: string,
   catalog: CatalogEntry[],
-  options: { delayMs?: number; format?: ResultFormat } = {},
+  /** `missFirst`: the first search is ignored, as Eyefinity's box B does right after box A is set (seen live 2026-12-17). */
+  options: { delayMs?: number; format?: ResultFormat; missFirst?: boolean } = {},
 ): void {
   const select = doc.getElementById(id) as HTMLSelectElement;
   const wrapper = select.closest('.bootstrap-select') as HTMLElement;
@@ -35,11 +36,17 @@ export function installSearchSelect(
   const format = options.format ?? codeFirst;
   const delay = options.delayMs ?? 60;
   let serial = 0;
+  let missNext = options.missFirst ?? false;
 
   toggle.addEventListener('click', () => wrapper.classList.toggle('show'));
 
   input.addEventListener('keyup', () => {
     const query = input.value;
+    if (missNext && query.trim().length >= 3) {
+      missNext = false;
+      list.innerHTML = '<li class="no-results">No results matched</li>';
+      return;
+    }
     const mine = ++serial;
     if (query.trim().length < 3) {
       list.innerHTML = '';

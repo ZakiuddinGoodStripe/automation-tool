@@ -16,19 +16,26 @@ import type { FieldSpec, FormConfig } from './types';
  *
  * Row diagnosis pointers (`exam.diagnoses: ["A","B"]`) are the letters of those diagnoses, up to 4 per row.
  *
- * Not yet covered:
- * - Extra Procedure/PQRS rows added with the "+ Procedure" / "+ PQRS" buttons.
+ * Extra Procedure/PQRS rows (`procedure2`..`procedure8`, `pqrs2`..`pqrs4`) are added by the page's "+ Procedure" /
+ * "+ PQRS" buttons, each directly after the previous row of its kind, so the Nth one is reached with adjacent-sibling
+ * selectors. The rows must exist before the fill (`src/forms/examRows.ts` clicks the buttons).
+ *
+ * Not yet covered: nothing known.
  */
+export const MAX_PROCEDURE_ROWS = 8;
+export const MAX_PQRS_ROWS = 4;
+
 const rowFields = (
   row: string,
   title: string,
+  rowSelector: string,
   modifiersSelector: string,
   options: { modifiersMax?: number; pointers?: boolean } = {},
 ): FieldSpec[] => [
   {
     key: `${row}.cpt`,
     title: `${title}: procedure code`,
-    selector: `tr[data-row-type="${row}"] td.cptCodes select`,
+    selector: `${rowSelector} td.cptCodes select`,
     driver: 'code',
   },
   // Which of the diagnoses A-L this row points at. The page enables the list after the code is set and
@@ -39,7 +46,7 @@ const rowFields = (
         {
           key: `${row}.diagnoses`,
           title: `${title}: diagnoses`,
-          selector: `tr[data-row-type="${row}"] td.diagCodes select[id^="diag_"]`,
+          selector: `${rowSelector} td.diagCodes select[id^="diag_"]`,
           driver: 'pointer',
           maxSelections: 4,
         } satisfies FieldSpec,
@@ -47,11 +54,27 @@ const rowFields = (
   {
     key: `${row}.modifiers`,
     title: `${title}: modifiers`,
-    selector: `tr[data-row-type="${row}"] td.modifierCodes ${modifiersSelector}`,
+    selector: `${rowSelector} td.modifierCodes ${modifiersSelector}`,
     driver: 'code',
     maxSelections: options.modifiersMax,
   },
 ];
+
+/**
+ * Selector of the Nth row of a kind. Each further row follows the previous one directly, so the Nth is the Nth link of an
+ * adjacent-sibling chain. The first one must exclude rows that follow a row of the same kind, else it matches them all.
+ */
+const nthRow = (kind: string, n: number) => {
+  const row = `tr[data-row-type="${kind}"]`;
+  const first = `${row}:not(${row} + tr)`;
+  return [first, ...Array.from({ length: n - 1 }, () => row)].join(' + ');
+};
+
+/** Rows of one kind: key `kind` for the first, `kind2`.. for the rest, in page order. */
+const rowsOfKind = (kind: string, title: string, count: number, modifiersSelector: string, options: { modifiersMax?: number; pointers?: boolean }) =>
+  Array.from({ length: count }, (_, i) =>
+    rowFields(i === 0 ? kind : `${kind}${i + 1}`, i === 0 ? title : `${title} ${i + 1}`, nthRow(kind, i + 1), modifiersSelector, options),
+  ).flat();
 
 const DIAGNOSIS_LETTERS = ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J', 'K', 'L'];
 
@@ -71,10 +94,10 @@ export const examFormConfig: FormConfig = {
   fields: [
     { key: 'provider', title: 'Provider', selector: '#provider' },
     ...diagnosisFields,
-    ...rowFields('exam', 'Exam', 'select[id^="modifier_"]', { modifiersMax: 4 }),
-    ...rowFields('fitting', 'Fitting Fee', 'select[id^="modifier_"]', { modifiersMax: 4 }),
-    ...rowFields('procedure', 'Procedure', 'select[id^="modifier_"]', { modifiersMax: 4 }),
-    ...rowFields('pqrs', 'PQRS', 'select[id^="pqrs_modifier_"]', { pointers: false }),
+    ...rowsOfKind('exam', 'Exam', 1, 'select[id^="modifier_"]', { modifiersMax: 4 }),
+    ...rowsOfKind('fitting', 'Fitting Fee', 1, 'select[id^="modifier_"]', { modifiersMax: 4 }),
+    ...rowsOfKind('procedure', 'Procedure', MAX_PROCEDURE_ROWS, 'select[id^="modifier_"]', { modifiersMax: 4 }),
+    ...rowsOfKind('pqrs', 'PQRS', MAX_PQRS_ROWS, 'select[id^="pqrs_modifier_"]', { pointers: false }),
     { key: 'dilationPerformed', title: 'Dilation performed', selector: '#dilation' },
     { key: 'preDiabetes', title: 'Pre-Diabetes', selector: '#chkPreDiabetes' },
     { key: 'diabetes', title: 'Diabetes', selector: '#chkDiabetes' },

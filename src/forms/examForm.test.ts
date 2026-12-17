@@ -5,6 +5,7 @@ import { examFormConfig } from './examForm.config';
 import { bindSpecs } from '../capture/bindFields';
 import { buildRequest } from '../capture/buildRequest';
 import { planWriteBack } from '../capture/planWriteBack';
+import { ensureRows } from './examRows';
 import { applyWrites } from '../capture/applyWrites';
 import type { CapturedSchema, FieldRequest, FieldResponse } from '../capture/types';
 import { installSearchSelect, searchSelectHtml, type CatalogEntry } from '../test/fakeSearchSelect';
@@ -49,6 +50,8 @@ const page = `
     ${row('procedure', 50, '<option value="1128595">92134 - Oct Posterior Retina</option><option value="2929963">0509T - PATTERN ELECTRORETINOGRAPHY</option>')}
     ${row('pqrs', 100, '<option value="388">0014F - Cataract Pre-Op Assess </option>')}
   </tbody></table>
+  <button type="button" id="btnMoreProcedure">+ Procedure</button>
+  <button type="button" id="btnMorePqrs">+ PQRS</button>
   <select id="dilation"><option value="0">Select</option><option value="yes">Yes</option><option value="no">No (reason on file)</option></select>
   ${['PreDiabetes', 'Diabetes', 'DiabeticRetinopathy', 'HighCholesterol', 'Hypertension', 'AbnormalPupil', 'Arcus', 'Armd', 'Cataract', 'Glaucoma', 'Pcp']
     .map((n) => `<input type="checkbox" id="chk${n}">`)
@@ -137,6 +140,19 @@ function setup(pointerFormat: PointerFormat = 'letter') {
     const tr = target.closest('tr')!;
     setTimeout(() => tr.querySelectorAll('td.modifierCodes select, td.diagCodes select').forEach((s) => ((s as HTMLSelectElement).disabled = false)), 60);
   });
+  // Emulates "+ Procedure" / "+ PQRS": each click appends another row of that kind directly after the last one, same cells.
+  for (const [button, kind, firstId] of [['btnMoreProcedure', 'procedure', 50], ['btnMorePqrs', 'pqrs', 100]] as const) {
+    doc.getElementById(button)!.addEventListener('click', () => {
+      const rows = doc.querySelectorAll(`tr[data-row-type="${kind}"]`);
+      const last = rows[rows.length - 1]!;
+      const id = firstId + rows.length;
+      const copy = last.cloneNode(true) as HTMLElement;
+      copy.querySelectorAll('[id]').forEach((el) => (el.id = el.id.replace(/\d+$/, String(id))));
+      copy.querySelectorAll('td.diagCodes select, td.modifierCodes select').forEach((el) => ((el as HTMLSelectElement).disabled = true));
+      (copy.querySelector('td.cptCodes select') as HTMLSelectElement).value = '0';
+      last.after(copy);
+    });
+  }
   // Emulates Knockout's checked binding, which listens for click.
   doc.addEventListener('click', (e) => {
     const t = e.target as HTMLInputElement;
@@ -146,8 +162,10 @@ function setup(pointerFormat: PointerFormat = 'letter') {
 }
 
 describe('exam form config against the real page structure', () => {
-  it('binds every configured field by selector, each to exactly one element', () => {
+  it('binds every configured field by selector, each to exactly one element', async () => {
     const { doc } = setup();
+    expect(await ensureRows(doc, 'procedure', 8)).toBeNull();
+    expect(await ensureRows(doc, 'pqrs', 4)).toBeNull();
     const { bound, missing, ambiguous } = bindSpecs(doc, emptySchema, examFormConfig.fields);
     expect(missing).toEqual([]);
     expect(ambiguous).toEqual([]);
@@ -253,5 +271,33 @@ describe('exam form config against the real page structure', () => {
     const plan = planWriteBack(request, bound, { captureId: 'cap-2', values: { 'exam.modifiers': ['25'] } });
     const { results } = await applyWrites(doc, plan.writes, { waitEnabledMs: 150 });
     expect(results).toEqual([expect.objectContaining({ key: 'exam.modifiers', status: 'notReady' })]);
+  });
+
+  it('reaches the Nth Procedure and PQRS row with adjacent-sibling selectors and fills each', async () => {
+    const { doc } = setup();
+    expect(await ensureRows(doc, 'procedure', 3)).toBeNull();
+    expect(await ensureRows(doc, 'pqrs', 2)).toBeNull();
+    expect(doc.querySelectorAll('tr[data-row-type="procedure"]')).toHaveLength(3);
+    // Rows of a kind stay together, in page order: exam, fitting, procedures, pqrs.
+    expect([...doc.querySelectorAll('tr[data-row-type]')].map((r) => r.getAttribute('data-row-type'))).toEqual(['exam', 'fitting', 'procedure', 'procedure', 'procedure', 'pqrs', 'pqrs']);
+    const { bound } = bindSpecs(doc, emptySchema, examFormConfig.fields);
+    expect(bound.has('procedure4.cpt')).toBe(false);
+    const request = buildRequest('cap-5', 'examForm', {}, bound.keys());
+    const plan = planWriteBack(request, bound, {
+      captureId: 'cap-5',
+      values: { 'diagnosis.A': 'H40.1131', 'procedure.cpt': '92134', 'procedure3.cpt': '0509T', 'procedure3.diagnoses': ['A'], pqrs2: null, 'pqrs2.cpt': '0014F' },
+    });
+    const { results } = await applyWrites(doc, plan.writes, { waitEnabledMs: 1000 });
+    const status = Object.fromEntries(results.map((r) => [r.key, r.status]));
+    expect(status).toMatchObject({ 'procedure.cpt': 'filled', 'procedure3.cpt': 'filled', 'procedure3.diagnoses': 'filled', 'pqrs2.cpt': 'filled' });
+    const rows = [...doc.querySelectorAll('tr[data-row-type="procedure"]')];
+    expect(rows.map((r) => (r.querySelector('td.cptCodes select') as HTMLSelectElement).selectedOptions[0]!.text)).toEqual([
+      '92134 - Oct Posterior Retina',
+      'Select',
+      '0509T - PATTERN ELECTRORETINOGRAPHY',
+    ]);
+    const pqrs = [...doc.querySelectorAll('tr[data-row-type="pqrs"]')];
+    expect((pqrs[0]!.querySelector('td.cptCodes select') as HTMLSelectElement).value).toBe('0');
+    expect((pqrs[1]!.querySelector('td.cptCodes select') as HTMLSelectElement).selectedOptions[0]!.text).toContain('0014F');
   });
 });

@@ -32,6 +32,13 @@ describe('runCalendarSync', () => {
     expect(send).toHaveBeenCalledWith(expect.objectContaining({ from: '2026-11-30', to: '2026-12-06', count: 1, appointments: [appt] }));
   });
 
+  it('passes the service types of the read on to send', async () => {
+    const services = [{ id: '197378', name: '92310.3 -RGP Contact Lens Fit' }];
+    const { deps, send } = make({ readAppointments: async () => ({ ok: true, appointments: [appt], incompleteWeeks: [], services }) });
+    await runCalendarSync(deps, false);
+    expect(send).toHaveBeenCalledWith(expect.objectContaining({ services }));
+  });
+
   it('never sends a read with incomplete weeks', async () => {
     const { deps, send } = make({ readAppointments: async () => ({ ok: true, appointments: [appt], incompleteWeeks: ['2026-12-06'] }) });
     expect((await runCalendarSync(deps, false)).kind).toBe('failed');

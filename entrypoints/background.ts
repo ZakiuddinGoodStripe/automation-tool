@@ -11,6 +11,7 @@ import { createRunner, findEyefinityTab } from '../src/ehrRunner/runner';
 import { runCalendarSync } from '../src/ehrRunner/calendarSync';
 import { RUN_LOG_KEY } from '../src/ehrRunner/runState';
 import { EMPTY_CONNECTION, isStuck, keepConnected, STUCK_TEXT, type ConnectionState } from '../src/login/keepConnected';
+import { reopenTab } from '../src/login/reopenTab';
 import { CALENDAR_AFTER_SIGN_IN_MS, calendarAfterSignIn } from '../src/login/calendarAfterSignIn';
 import { isAllowedWebappOrigin } from '../src/webappOrigin';
 import { acceptWebappTab, addWebappTab, connectViaWebapp, WEBAPP_TABS_KEY, type ConnectWebappDeps } from '../src/login/connectWebapp';
@@ -101,7 +102,7 @@ function heal() {
     },
     openWindow: async () => void (await openEyefinityWindow(false)),
     armLogin,
-    reload: (tabId) => browser.tabs.reload(tabId),
+    reload: (tabId) => reopenTab(browser.tabs, tabId, EYEFINITY_CALENDAR_URL),
   })
     .catch(() => undefined) // the next turn tries again
     .finally(() => (healing = null));
@@ -178,7 +179,7 @@ const linkDeps: LinkDeps = {
       tabs.map(async (tab) => {
         if (tab.id === undefined) return;
         try {
-          await browser.tabs.reload(tab.id);
+          await reopenTab(browser.tabs, tab.id, EYEFINITY_CALENDAR_URL);
         } catch {
           return; // the tab is gone
         }
@@ -381,7 +382,7 @@ export default defineBackground(() => {
           if (tab) {
             // Sitting on the sign-in page (the session ended): load it again so the login is typed in.
             const { url } = await browser.tabs.get(tab.id);
-            if (url && new URL(url).pathname.toLowerCase().startsWith('/login')) await browser.tabs.reload(tab.id);
+            if (url && new URL(url).pathname.toLowerCase().startsWith('/login')) await reopenTab(browser.tabs, tab.id, EYEFINITY_CALENDAR_URL);
             if (tab.windowId !== undefined) await browser.windows.update(tab.windowId, { focused: true });
             await browser.tabs.update(tab.id, { active: true });
             return { ok: true, opened: false };

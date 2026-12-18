@@ -280,6 +280,39 @@ describe('pointer driver', () => {
     expect(selected).toEqual(['352', '353']);
   });
 
+  it('takes a blank entry by its place when box A no longer shows its value (seen live on Eyefinity)', async () => {
+    // Live 2026-12-18, visit 18668: every row list read ", H00.013" and box A showed its empty option, while the page
+    // still held A's id. The page builds the list from A..L in order, so the blank first entry is A.
+    const doc = docFromHtml(
+      `<select id="diagCodeA"><option value="" selected></option><option value="347">H00.011 - Hordeolum externum right upper eyelid</option></select>` +
+        `<select id="diagCodeB"><option value=""></option><option value="349" selected>H00.013 - Hordeolum externum right eye</option></select>` +
+        rowHtml('<option value="347"></option><option value="349">H00.013</option>'),
+    );
+    const { results } = await applyWrites(doc, [
+      write('diagnosis.A', '#diagCodeA', 'H00.011'),
+      write('diagnosis.B', '#diagCodeB', 'H00.013'),
+      write('exam.diagnoses', '#rowdiag', ['B', 'A'], pointer),
+    ]);
+    expect(results.find((r) => r.key === 'exam.diagnoses')).toMatchObject({ status: 'filled', value: 'B, A' });
+    const selected = Array.from((doc.getElementById('rowdiag') as HTMLSelectElement).selectedOptions).map((o) => o.value);
+    expect(selected).toEqual(['347', '349']);
+  });
+
+  it('never takes a blank entry by place when the list does not line up with the diagnoses', async () => {
+    const doc = docFromHtml(rowHtml('<option value="347"></option><option value="349">H00.013</option>'));
+    const { results } = await applyWrites(
+      doc,
+      [
+        write('diagnosis.A', '#absent', 'H00.011'),
+        write('diagnosis.B', '#absent2', 'H00.012'),
+        write('diagnosis.C', '#absent3', 'H00.013'),
+        write('exam.diagnoses', '#rowdiag', ['A'], pointer),
+      ],
+      { optionsWaitMs: 150 },
+    );
+    expect(results.find((r) => r.key === 'exam.diagnoses')).toMatchObject({ status: 'invalid' });
+  });
+
   it('refuses a letter that has no diagnosis behind it, after a short wait', async () => {
     const doc = docFromHtml(rowHtml(letterOptions));
     const started = Date.now();

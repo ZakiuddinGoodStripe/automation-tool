@@ -137,7 +137,16 @@ function matchOptions(
     // Eyefinity gives each entry the internal id of the diagnosis it stands for, and can show an entry with no text
     // (seen live: ", H00.019"). Match that id to what the letter's diagnosis box holds now.
     const id = valueOf?.(`diagnosis.${letter}`);
-    return id && id !== '0' ? options.filter((o) => o.value === id) : [];
+    const byId = id && id !== '0' ? options.filter((o) => o.value === id) : [];
+    if (byId.length > 0) return byId;
+    // Seen live (visit 18668): box A showed its empty option while the page still held A's id, so the entry was blank
+    // and its id unknown to us. The page builds the list from the diagnoses it holds, A..L in order, so a blank entry is
+    // taken by its place, but only when the list has one entry per diagnosis filled and every labelled entry agrees.
+    const letters = 'ABCDEFGHIJKL'.split('');
+    const codes = letters.map((l) => lookup?.(`diagnosis.${l}`)).filter((c): c is string => typeof c === 'string' && c.trim() !== '');
+    const index = letters.indexOf(letter);
+    const linedUp = options.length === codes.length && options.every((o, i) => o.text.trim() === '' || textHasCode(o.text, codes[i]!));
+    return linedUp && index >= 0 && options[index]?.text.trim() === '' ? [options[index]!] : [];
   }
   return options.filter((o) => {
     const text = o.text.trim().toLowerCase();

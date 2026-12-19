@@ -9,7 +9,7 @@ import { fetchEyefinityLogin } from '../src/api/eyefinityLogin';
 import { loadSettings } from '../src/settings/settingsStore';
 import { createRunner, findEyefinityTab } from '../src/ehrRunner/runner';
 import { runCalendarSync } from '../src/ehrRunner/calendarSync';
-import { RUN_LOG_KEY } from '../src/ehrRunner/runState';
+import { readRunState, RUN_LOG_KEY, SYNC_JOB } from '../src/ehrRunner/runState';
 import { EMPTY_CONNECTION, isStuck, keepConnected, STUCK_TEXT, type ConnectionState } from '../src/login/keepConnected';
 import { reopenTab } from '../src/login/reopenTab';
 import { CALENDAR_AFTER_SIGN_IN_MS, calendarAfterSignIn } from '../src/login/calendarAfterSignIn';
@@ -39,6 +39,8 @@ import {
   isSearchEhrPatientsRequest,
   isSendAppointmentsRequest,
   isBookInEhrRequest,
+  isSyncCalendarNowRequest,
+  type SyncCalendarNowResponse,
   isLinkSessionRequest,
   isWebappTabRequest,
   isConnectWebappRequest,
@@ -126,6 +128,8 @@ const sendDeps: SendDeps = {
 
 // Does each request's Eyefinity task, one at a time, with or without the side panel.
 const SYNC_ALARM = 'calendar-sync';
+const SYNC_ON_LOAD_QUIET_MS = 2 * 60_000; // no extra sync when the last one worked this recently
+const SYNC_WAIT_MAX_MS = 90_000;
 const runner = createRunner(sendDeps, (watching) =>
   runCalendarSync(
     {
@@ -134,6 +138,7 @@ const runner = createRunner(sendDeps, (watching) =>
       findEyefinityTab,
       dialogOpen: async (tabId) =>
         Boolean(((await browser.tabs.sendMessage(tabId, { type: 'READ_APPT_SLOT' }).catch(() => undefined)) as ReadApptSlotResponse | undefined)?.open),
+      clearStrayDialog: (tabId) => runner.clearStrayDialog(tabId),
       readAppointments: async (tabId, from, to) =>
         (await browser.tabs.sendMessage(tabId, { type: 'FETCH_APPOINTMENTS', from, to })) as FetchAppointmentsResponse | undefined,
       send: (payload) => sendAppointments(payload, sendDeps),
@@ -241,6 +246,16 @@ export default defineBackground(() => {
     void readWebappTabs().then((ids) => (ids.includes(tabId) ? connectDeps.writeIds(ids.filter((x) => x !== tabId)) : undefined));
   });
 
+  // Eyefinity's page just finished loading (signed in, F5, a new tab): sync now instead of waiting for the alarm, unless one worked a moment ago.
+  browser.tabs.onUpdated.addListener((_tabId, change, tab) => {
+    if (change.status !== 'complete' || !tab.url?.startsWith('https://pm.eyefinity.com/')) return;
+    void (async () => {
+      const { lastSync } = await readRunState();
+      if (lastSync?.ok && Date.now() - lastSync.at < SYNC_ON_LOAD_QUIET_MS) return;
+      await runner.enqueueSync();
+    })().catch(() => undefined);
+  });
+
   // Just signed in by the extension: land on Appointments > Calendar, not Eyefinity's home page.
   browser.tabs.onUpdated.addListener((tabId, change, tab) => {
     if (change.status !== 'complete') return;
@@ -329,6 +344,29 @@ export default defineBackground(() => {
         if (!(await findEyefinityTab())) return { ok: false, error: 'Eyefinity is not open in this browser. Open Appointments > Calendar there.' };
         await runner.enqueue(message.id, { returnTabId: _sender.tab?.id });
         return { ok: true };
+      })().then(sendResponse, (error) => sendResponse({ ok: false, error: errorMessage(error) }));
+      return true;
+    }
+
+    if (isSyncCalendarNowRequest(message)) {
+      // From the side panel's refresh button, and from the web app's Refresh (`wait`: answer when the sync is over).
+      (async (): Promise<SyncCalendarNowResponse> => {
+        if (!(await sendDeps.getToken())) return { ok: false, error: "ChartFill is not connected. Sign in to the Dr. Priya web app (or refresh it) to connect." };
+        const startedAt = Date.now();
+        await runner.enqueueSync();
+        if (!message.wait) return { ok: true, synced: false };
+        // Our job is in the line or running until it is neither queued nor busy.
+        const end = startedAt + SYNC_WAIT_MAX_MS;
+        for (;;) {
+          const { queue, busy } = await readRunState();
+          if (busy?.id !== SYNC_JOB && !queue.includes(SYNC_JOB)) break;
+          if (Date.now() >= end) break;
+          await new Promise((r) => setTimeout(r, 500));
+        }
+        const { lastSync, syncWait } = await readRunState();
+        const synced = lastSync?.ok === true && lastSync.at >= startedAt;
+        const text = synced ? undefined : lastSync && lastSync.at >= startedAt ? lastSync.text : syncWait ?? undefined;
+        return { ok: true, synced, ...(text ? { text } : {}) };
       })().then(sendResponse, (error) => sendResponse({ ok: false, error: errorMessage(error) }));
       return true;
     }

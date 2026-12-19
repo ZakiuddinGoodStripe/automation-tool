@@ -1,18 +1,18 @@
+/** The one server ChartFill talks to. Fixed, not a setting: it rarely changes, so nobody has to type it. */
+export const SERVER_URL = 'https://doctor-assistant-api.azurewebsites.net/';
+
 export interface Settings {
-  /** The server the desk's bookings come from and the calendar export goes to; empty = not configured. */
+  /** The server the desk's bookings come from and the calendar export goes to. Fixed to SERVER_URL; whatever is stored is ignored. */
   appointmentsUrl: string;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
-  appointmentsUrl: '',
+  appointmentsUrl: SERVER_URL,
 };
 
 /** Storage can hold anything (old versions, hand edits); never trust its shape. */
-export function normalizeSettings(raw: unknown): Settings {
-  const r = (typeof raw === 'object' && raw !== null ? raw : {}) as Record<string, unknown>;
-  return {
-    appointmentsUrl: typeof r.appointmentsUrl === 'string' ? r.appointmentsUrl : '',
-  };
+export function normalizeSettings(_raw: unknown): Settings {
+  return { appointmentsUrl: SERVER_URL };
 }
 
 export type EndpointCheck =

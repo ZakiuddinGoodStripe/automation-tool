@@ -1341,3 +1341,226 @@ describe('runner retries a slot that could not be opened', () => {
     expect(stored().retries.r1!.count).toBe(1);
   });
 });
+
+describe('runner sync, a page still loading is not a failure at first', () => {
+  let session: Record<string, unknown>;
+  let outcome: SyncOutcome;
+  let calls: number;
+  const stored = () => session[RUN_STATE_KEY] as RunState;
+  const transient: SyncOutcome = { kind: 'failed', transient: true, text: 'The Eyefinity page is not answering. Reload it (F5).' };
+  const later = (ms: number) => vi.advanceTimersByTimeAsync(ms);
+  let runner: ReturnType<typeof createRunner>;
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    session = {};
+    calls = 0;
+    outcome = transient;
+    vi.stubGlobal('browser', {
+      storage: {
+        session: {
+          get: async (k: string) => ({ [k]: session[k] }),
+          set: async (items: Record<string, unknown>) => void Object.assign(session, items),
+        },
+        local: { get: async () => ({}), set: async () => undefined },
+      },
+    });
+    runner = createRunner({} as SendDeps, async () => {
+      calls++;
+      return outcome;
+    });
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  it('the first one in a row is a wait, with one more try about 30 s later; the second is the red failure', async () => {
+    await runner.enqueueSync();
+    await later(50);
+    expect(stored().syncWait).toBe('Waiting for the Eyefinity page to load.');
+    expect(stored().lastSync).toBeNull();
+    expect(calls).toBe(1);
+    await later(29_000);
+    expect(calls).toBe(1);
+    await later(2_000);
+    expect(calls).toBe(2);
+    expect(stored().lastSync).toMatchObject({ ok: false, text: transient.kind === 'failed' ? transient.text : '' });
+    expect(stored().syncWait).toBeNull();
+    await later(120_000);
+    expect(calls).toBe(2); // no further automatic try: the alarm is the safety net
+  });
+
+  it('a sent sync resets the count, so the next transient one is soft again', async () => {
+    await runner.enqueueSync();
+    await later(50);
+    outcome = { kind: 'sent' };
+    await later(31_000);
+    expect(stored().lastSync).toMatchObject({ ok: true });
+    outcome = transient;
+    await runner.enqueueSync();
+    await later(50);
+    expect(stored().lastSync).toMatchObject({ ok: true });
+    expect(stored().syncWait).toBe('Waiting for the Eyefinity page to load.');
+  });
+
+  it('a failure that is not transient is red at once', async () => {
+    outcome = { kind: 'failed', text: 'Boom' };
+    await runner.enqueueSync();
+    await later(50);
+    expect(stored().lastSync).toMatchObject({ ok: false, text: 'Boom' });
+  });
+});
+
+describe('runner clears the dialog a stopped booking left open', () => {
+  let session: Record<string, unknown>;
+  let local: Record<string, unknown>;
+  let sent: string[];
+  let formOpen: boolean;
+  let dialogTime: string;
+
+  const slot = { type: 'Exam', provider: 'Dr P', date: '2026-12-10', startTime: '10:00', endTime: '10:30' };
+  const request = { id: 'r2', status: 'approved', patient: { firstName: 'Ann', lastName: 'Lee' }, appointment: slot };
+  const visit = { appointmentId: 'v9', patientId: null, firstName: 'Ann', lastName: 'Lee', date: '2026-12-10', startTime: '10:00', status: [] };
+  const stored = () => session[RUN_STATE_KEY] as RunState;
+  const later = (ms: number) => vi.advanceTimersByTimeAsync(ms);
+  const stopped = { kind: 'error', text: 'The slot could not be filled.' };
+  let runner: ReturnType<typeof createRunner>;
+
+  /** A leftover dialog for 9:00 AM is open; r1 is the earlier booking, with the given stage and note. */
+  async function start(opts: { stages?: Record<string, unknown>; notes?: Record<string, unknown>; watching?: boolean } = {}) {
+    local[STAGES_KEY] = opts.stages ?? {};
+    session[RUN_STATE_KEY] = { ...EMPTY_STATE, notes: opts.notes ?? {}, ...(opts.watching ? { watching: { id: 'r1', tabId: 1, until: Date.now() + 600_000 } } : {}) };
+    runner = createRunner({} as SendDeps, async () => ({ kind: 'sent' }));
+    await runner.enqueue('r2');
+    await later(30_000);
+  }
+  const EMPTY_STATE: RunState = { queue: [], busy: null, notes: {}, reports: {}, watching: null, lastSync: null, syncWait: null, retries: {} };
+  const r1Slot = { type: 'Exam', provider: 'Dr P', date: '2026-12-10', startTime: '09:00', endTime: '09:30' };
+  const old = (step: string, at: unknown = r1Slot) => ({ r1: { before: [], step, at: Date.now(), ...(at ? { slot: at } : {}) } });
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    session = {};
+    local = {};
+    sent = [];
+    formOpen = true;
+    dialogTime = '9:00 AM';
+    vi.mocked(markRequestScheduled).mockReset();
+    vi.mocked(claimRequest).mockReset();
+    vi.mocked(claimRequest).mockResolvedValue(undefined);
+    listPending.mockReset();
+    listPending.mockImplementation(async () => [request]);
+    vi.stubGlobal('browser', {
+      storage: {
+        session: {
+          get: async (k: string) => ({ [k]: session[k] }),
+          set: async (items: Record<string, unknown>) => void Object.assign(session, items),
+        },
+        local: {
+          get: async (k: string) => ({ [k]: local[k] }),
+          set: async (items: Record<string, unknown>) => void Object.assign(local, items),
+        },
+      },
+      tabs: {
+        query: async () => [{ id: 1, url: 'https://pm.eyefinity.com/x', active: true }],
+        sendMessage: async (_id: number, m: { type: string }) => {
+          sent.push(m.type);
+          switch (m.type) {
+            case 'CAPTURE_SCHEMA': return formOpen ? { ok: true, request: { formType: 'newAppointmentForm', captureId: 'c' } } : { ok: false, error: 'No form.' };
+            case 'READ_APPT_SLOT': return { ok: true, open: formOpen, resource: 'Dr P', date: '12/10/2026', time: dialogTime };
+            case 'APPLY_FILL': return { ok: true, report: { results: [], noData: [], notBound: [], labels: {} } };
+            case 'SET_CONFIRMATION': return { ok: true };
+            case 'PRESS_SAVE': return { ok: true };
+            case 'CLOSE_APPT_DIALOG': formOpen = false; return { ok: true, wasOpen: true };
+            case 'OPEN_SLOT': formOpen = true; dialogTime = '10:00 AM'; return { ok: true };
+            case 'READ_DAY': return { ok: true, appointments: sent.includes('PRESS_SAVE') ? [visit] : [], areas: null };
+          }
+          return undefined;
+        },
+      },
+    });
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  it('closes it when an earlier stopped booking opened a slot, then the new booking goes ahead', async () => {
+    await start({ stages: old('opened'), notes: { r1: stopped } });
+    expect(sent.indexOf('CLOSE_APPT_DIALOG')).toBeGreaterThan(-1);
+    expect(sent.indexOf('CLOSE_APPT_DIALOG')).toBeLessThan(sent.indexOf('OPEN_SLOT'));
+    expect(markRequestScheduled).toHaveBeenCalledTimes(1);
+    expect(stored().notes.r2).toBeUndefined();
+  });
+
+  it('also when the earlier booking got as far as the patient step', async () => {
+    await start({ stages: old('patient'), notes: { r1: stopped } });
+    expect(sent).toContain('CLOSE_APPT_DIALOG');
+    expect(markRequestScheduled).toHaveBeenCalledTimes(1);
+  });
+
+  it('never closes it while any booking has been filled (Save may have been pressed)', async () => {
+    await start({ stages: { ...old('opened'), r3: { before: [], step: 'filled', at: Date.now() } }, notes: { r1: stopped } });
+    expect(sent).not.toContain('CLOSE_APPT_DIALOG');
+    expect(sent).not.toContain('OPEN_SLOT');
+    expect(stored().notes.r2?.text).toMatch(/The open dialog is for Dr P 12\/10\/2026 9:00 AM, not this visit.*Close it, then try again\./);
+  });
+
+  it('never closes it with no proof that a stopped booking opened it', async () => {
+    await start({ stages: {}, notes: {} });
+    expect(sent).not.toContain('CLOSE_APPT_DIALOG');
+    expect(stored().notes.r2?.text).toMatch(/The open dialog is for Dr P/);
+  });
+
+  it('never closes a dialog for a different slot than the stopped booking opened', async () => {
+    await start({ stages: old('opened', { ...r1Slot, startTime: '11:00', endTime: '11:30' }), notes: { r1: stopped } });
+    expect(sent).not.toContain('CLOSE_APPT_DIALOG');
+    expect(stored().notes.r2?.text).toMatch(/The open dialog is for Dr P/);
+  });
+
+  it('never counts a stage that recorded no slot', async () => {
+    await start({ stages: old('opened', null), notes: { r1: stopped } });
+    expect(sent).not.toContain('CLOSE_APPT_DIALOG');
+  });
+
+  it('records the slot it opens in the stage, so a later stray dialog can be matched', async () => {
+    formOpen = false;
+    listPending.mockImplementation(async () => [{ ...request, id: 'r5' }]);
+    const orig = (browser.tabs as unknown as { sendMessage: (...a: unknown[]) => unknown }).sendMessage;
+    (browser.tabs as unknown as { sendMessage: unknown }).sendMessage = async (id: number, m: { type: string }) =>
+      m.type === 'OPEN_SLOT' ? { ok: false, error: 'It is closed.' } : orig(id, m);
+    local[STAGES_KEY] = {};
+    runner = createRunner({} as SendDeps, async () => ({ kind: 'sent' }));
+    await runner.enqueue('r5');
+    await later(30_000);
+    expect((local[STAGES_KEY] as Record<string, { step: string; slot?: unknown }>).r5).toMatchObject({ step: 'opened', slot });
+  });
+
+  it('needs the stopped note as well as the stage', async () => {
+    await start({ stages: old('opened'), notes: {} });
+    expect(sent).not.toContain('CLOSE_APPT_DIALOG');
+  });
+
+  it('never closes it while a new-patient form is being watched', async () => {
+    await start({ stages: old('opened'), notes: { r1: stopped }, watching: true });
+    expect(sent).not.toContain('CLOSE_APPT_DIALOG');
+  });
+
+  it('does not count the new booking’s own stage as proof', async () => {
+    await start({ stages: { r2: { before: [], step: 'opened', at: Date.now() } }, notes: { r2: stopped } });
+    expect(sent).not.toContain('CLOSE_APPT_DIALOG');
+  });
+
+  it('clearStrayDialog for the calendar sync follows the same rules', async () => {
+    runner = createRunner({} as SendDeps, async () => ({ kind: 'sent' }));
+    local[STAGES_KEY] = old('opened');
+    session[RUN_STATE_KEY] = { ...EMPTY_STATE, notes: { r1: stopped } };
+    expect(await runner.clearStrayDialog(1)).toBe(true);
+    expect(formOpen).toBe(false);
+    formOpen = true;
+    local[STAGES_KEY] = { ...old('opened'), r3: { before: [], step: 'filled', at: Date.now() } };
+    expect(await runner.clearStrayDialog(1)).toBe(false);
+    expect(formOpen).toBe(true);
+  });
+});

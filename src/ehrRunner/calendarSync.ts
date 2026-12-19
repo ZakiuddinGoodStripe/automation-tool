@@ -5,7 +5,7 @@ import type { Settings } from '../settings/settings';
 const DAYS_AHEAD = 6; // today and the next six days
 
 /** What a sync turn did. `skipped` is not a failure: nothing was read or sent, and the next turn tries again. */
-export type SyncOutcome = { kind: 'sent' } | { kind: 'skipped'; reason: string } | { kind: 'failed'; text: string };
+export type SyncOutcome = { kind: 'sent' } | { kind: 'skipped'; reason: string } | { kind: 'failed'; text: string; transient?: boolean };
 
 /** Everything that touches the browser or the server, injected so the decision logic is testable. */
 export interface CalendarSyncDeps {
@@ -14,6 +14,8 @@ export interface CalendarSyncDeps {
   findEyefinityTab(): Promise<{ id: number } | null>;
   /** Is a booking dialog (Add Appointment, or Add New Patient inside it) open in that Eyefinity tab right now? */
   dialogOpen(tabId: number): Promise<boolean>;
+  /** Closes the dialog when the runner can prove it is a stopped booking's leftover; true = it closed one. */
+  clearStrayDialog(tabId: number): Promise<boolean>;
   readAppointments(tabId: number, from: string, to: string): Promise<FetchAppointmentsResponse | undefined>;
   send(payload: AppointmentExport): Promise<unknown>;
   now(): Date;
@@ -39,7 +41,7 @@ export async function runCalendarSync(deps: CalendarSyncDeps, watching: boolean)
   if (!(await deps.isSignedIn())) return skip('Not signed in.');
   const tab = await deps.findEyefinityTab();
   if (!tab) return skip('Eyefinity is not open.');
-  if (await deps.dialogOpen(tab.id)) return skip('A booking dialog is open in Eyefinity.');
+  if ((await deps.dialogOpen(tab.id)) && !(await deps.clearStrayDialog(tab.id))) return skip('A booking dialog is open in Eyefinity.');
   const from = clinicDayKey(now);
   const to = new Date(Date.parse(`${from}T00:00:00Z`) + DAYS_AHEAD * 86_400_000).toISOString().slice(0, 10);
   // The Eyefinity page may be reloading (signed in again, F5, another page): wait for it, and ask once more.
@@ -53,7 +55,8 @@ export async function runCalendarSync(deps: CalendarSyncDeps, watching: boolean)
       read = await deps.readAppointments(tab.id, from, to);
     } catch (again) {
       if (!pageGone(again)) throw again;
-      return { kind: 'failed', text: 'The Eyefinity page is not answering. Reload it (F5); the calendar syncs again within 5 minutes.' };
+      // `transient`: often just a page still loading, so the runner treats the first one in a row softly.
+      return { kind: 'failed', transient: true, text: 'The Eyefinity page is not answering. Reload it (F5); the calendar syncs again within 5 minutes.' };
     }
   }
   if (!read) return { kind: 'failed', text: 'Could not read the calendar. Reload Eyefinity (F5).' };

@@ -416,6 +416,18 @@ export type BookInEhrResponse = { ok: true } | { ok: false; error: string };
 export const isBookInEhrRequest = (m: unknown): m is BookInEhrRequest =>
   typeof m === 'object' && m !== null && (m as { type?: unknown }).type === 'BOOK_IN_EHR' && typeof (m as { id?: unknown }).id === 'string';
 
+/**
+ * Side panel or web app (through the bridge) -> background: sync the calendar now. With `wait` the reply comes when the
+ * sync is over (at most 90 s): `synced` is true only if this call's sync reached the server; `text` says why not.
+ */
+export interface SyncCalendarNowRequest {
+  type: 'SYNC_CALENDAR_NOW';
+  wait?: boolean;
+}
+export type SyncCalendarNowResponse = { ok: true; synced: boolean; text?: string } | { ok: false; error: string };
+export const isSyncCalendarNowRequest = (m: unknown): m is SyncCalendarNowRequest =>
+  typeof m === 'object' && m !== null && (m as { type?: unknown }).type === 'SYNC_CALENDAR_NOW' && ['undefined', 'boolean'].includes(typeof (m as { wait?: unknown }).wait);
+
 /** Side panel -> background: run this request's Eyefinity task now. `refill` starts a booking over (Fill again). */
 export interface RunEhrTaskRequest {
   type: 'RUN_EHR_TASK';

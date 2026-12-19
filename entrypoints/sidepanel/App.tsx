@@ -6,7 +6,7 @@ import PendingView from './PendingView';
 import { BrandMark } from './BrandMark';
 import AppointmentsSettings from './AppointmentsSettings';
 import { connectWebapp, showEyefinity, useConnection, type Connection } from './connection';
-import { EMPTY_RUN_STATE, readRunState, RUN_STATE_KEY, type RunState } from '@/src/ehrRunner/runState';
+import { EMPTY_RUN_STATE, readRunState, RUN_STATE_KEY, SYNC_JOB, type RunState } from '@/src/ehrRunner/runState';
 import { Icon } from './ui';
 import './App.css';
 
@@ -22,9 +22,9 @@ function App() {
   const [settings, setSettings] = useState<Settings>(DEFAULT_SETTINGS);
   const conn = useConnection(settings);
   // The background syncs the calendar; the panel only shows how the last one went.
-  const [sync, setSync] = useState<Pick<RunState, 'lastSync' | 'syncWait'>>({ lastSync: null, syncWait: null });
+  const [sync, setSync] = useState<SyncView>({ lastSync: null, syncWait: null, syncing: false });
   useEffect(() => {
-    const pick = (r: RunState) => ({ lastSync: r.lastSync, syncWait: r.syncWait });
+    const pick = (r: RunState): SyncView => ({ lastSync: r.lastSync, syncWait: r.syncWait, syncing: r.busy?.id === SYNC_JOB || r.queue.includes(SYNC_JOB) });
     void readRunState().then((r) => setSync(pick(r)));
     const onChange = (changes: Record<string, { newValue?: unknown }>, area: string) => {
       if (area === 'session' && changes[RUN_STATE_KEY]) setSync(pick({ ...EMPTY_RUN_STATE, ...(changes[RUN_STATE_KEY].newValue as RunState | undefined) }));
@@ -43,7 +43,7 @@ function App() {
         <BrandMark size={28} title="Dr. Priya" />
         <div>
           <h1>ChartFill</h1>
-          <ConnectionLine conn={conn} sync={sync} onSettings={() => setTab('settings')} />
+          <ConnectionLine conn={conn} sync={sync} />
         </div>
       </header>
 
@@ -67,7 +67,7 @@ function App() {
 
       {tab === 'settings' && (
         <>
-          <AppointmentsSettings key={`appointments-${JSON.stringify(settings)}`} settings={settings} onSaved={setSettings} />
+          <AppointmentsSettings key={`appointments-${JSON.stringify(settings)}`} settings={settings} />
           <p className="version">ChartFill {browser.runtime.getManifest().version}</p>
         </>
       )}
@@ -79,19 +79,19 @@ function App() {
   );
 }
 
+type SyncView = Pick<RunState, 'lastSync' | 'syncWait'> & { syncing: boolean };
+
 const clock = (at: number) => new Date(at).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
 
 /** One line under the name: all is well, or the first thing missing and the button that fixes it. */
-function ConnectionLine({ conn, sync: { lastSync: sync, syncWait }, onSettings }: { conn: Connection; sync: Pick<RunState, 'lastSync' | 'syncWait'>; onSettings: () => void }) {
-  const problem: { text: string; fix?: string; act?: () => void } | null = !conn.server
-    ? { text: 'No server set', fix: 'Set up', act: onSettings }
-    : !conn.signedIn
-      ? conn.webappTab ? { text: 'Not connected', fix: 'Connect', act: () => void connectWebapp() } : { text: 'Not connected' }
-      : conn.eyefinity === 'closed'
-        ? { text: 'Eyefinity is not open', fix: 'Open Eyefinity', act: () => void showEyefinity(null) }
-        : conn.eyefinity === 'open'
-          ? { text: 'Eyefinity calendar not open', fix: 'Show Eyefinity', act: () => void showEyefinity(conn.eyefinityTabId) }
-          : null;
+function ConnectionLine({ conn, sync: { lastSync: sync, syncWait, syncing } }: { conn: Connection; sync: SyncView }) {
+  const problem: { text: string; fix?: string; act?: () => void } | null = !conn.signedIn
+    ? conn.webappTab ? { text: 'Not connected', fix: 'Connect', act: () => void connectWebapp() } : { text: 'Not connected' }
+    : conn.eyefinity === 'closed'
+      ? { text: 'Eyefinity is not open', fix: 'Open Eyefinity', act: () => void showEyefinity(null) }
+      : conn.eyefinity === 'open'
+        ? { text: 'Eyefinity calendar not open', fix: 'Show Eyefinity', act: () => void showEyefinity(conn.eyefinityTabId) }
+        : null;
   if (!conn.ready) return <p className="conn">Checking the connection…</p>;
   return (
     <p className="conn" role="status">
@@ -104,9 +104,13 @@ function ConnectionLine({ conn, sync: { lastSync: sync, syncWait }, onSettings }
         <span className="state good"><Icon name="check-circle" size={15} />Eyefinity connected · Signed in</span>
       )}
       {/* When the calendar last reached the server, and if not, why: shown even while another problem is. */}
-      {sync?.ok && <span className="sync">Calendar synced {clock(sync.at)}</span>}
-      {sync && !sync.ok && <span className="state warn"><Icon name="alert" size={15} />Calendar not synced · {clock(sync.at)}{sync.text ? `. ${sync.text}` : ''}</span>}
-      {!sync && !problem && <span className="sync">Calendar not synced yet{syncWait ? ` · ${syncWait}` : ''}</span>}
+      {syncing && <span className="sync">Syncing calendar…</span>}
+      {!syncing && sync?.ok && <span className="sync">Calendar synced {clock(sync.at)}</span>}
+      {!syncing && sync && !sync.ok && <span className="state warn"><Icon name="alert" size={15} />Calendar not synced · {clock(sync.at)}{sync.text ? `. ${sync.text}` : ''}</span>}
+      {!syncing && !sync && !problem && <span className="sync">Calendar not synced yet{syncWait ? ` · ${syncWait}` : ''}</span>}
+      <button className="sync-now" disabled={syncing} aria-label="Sync the calendar now" title="Sync the calendar now" onClick={() => void browser.runtime.sendMessage({ type: 'SYNC_CALENDAR_NOW' }).catch(() => undefined)}>
+        <Icon name="refresh" size={15} />
+      </button>
     </p>
   );
 }

@@ -14,6 +14,7 @@ function make(over: Partial<CalendarSyncDeps> = {}) {
     isSignedIn: async () => true,
     findEyefinityTab: async () => ({ id: 7 }),
     dialogOpen: async () => false,
+    clearStrayDialog: async () => false,
     readAppointments,
     send,
     now: () => NOW,
@@ -54,6 +55,31 @@ describe('runCalendarSync', () => {
     expect(send).not.toHaveBeenCalled();
   });
 
+  it('closes a stray dialog the runner can account for, then reads', async () => {
+    const clearStrayDialog = vi.fn(async () => true);
+    const { deps, send, readAppointments } = make({ dialogOpen: async () => true, clearStrayDialog });
+    expect(await runCalendarSync(deps, false)).toEqual({ kind: 'sent' });
+    expect(clearStrayDialog).toHaveBeenCalledWith(7);
+    expect(readAppointments).toHaveBeenCalledTimes(1);
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+
+  it('still skips when the open dialog is not cleared', async () => {
+    const clearStrayDialog = vi.fn(async () => false);
+    const { deps, send, readAppointments } = make({ dialogOpen: async () => true, clearStrayDialog });
+    expect(await runCalendarSync(deps, false)).toEqual({ kind: 'skipped', reason: 'A booking dialog is open in Eyefinity.' });
+    expect(clearStrayDialog).toHaveBeenCalledWith(7);
+    expect(readAppointments).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it('does not ask to clear anything when no dialog is open', async () => {
+    const clearStrayDialog = vi.fn(async () => true);
+    const { deps } = make({ clearStrayDialog });
+    await runCalendarSync(deps, false);
+    expect(clearStrayDialog).not.toHaveBeenCalled();
+  });
+
   it('syncs when no dialog is open, whatever half-done bookings were left behind', async () => {
     const { deps } = make();
     expect((await runCalendarSync(deps, false)).kind).toBe('sent');
@@ -67,7 +93,7 @@ describe('runCalendarSync', () => {
 
   it('skips without reading when there is no server, no sign-in or no Eyefinity tab', async () => {
     for (const over of [
-      { loadSettings: async () => DEFAULT_SETTINGS },
+      { loadSettings: async () => ({ ...DEFAULT_SETTINGS, appointmentsUrl: '' }) },
       { isSignedIn: async () => false },
       { findEyefinityTab: async () => null },
     ]) {
@@ -118,7 +144,7 @@ describe('runCalendarSync when the Eyefinity page is reloading', () => {
     const readAppointments = vi.fn().mockRejectedValue(new Error('A listener indicated an asynchronous response by returning true, but the message channel closed before a response was received'));
     const { deps, send } = make({ readAppointments });
     const out = await runCalendarSync(deps, false);
-    expect(out).toEqual({ kind: 'failed', text: expect.stringMatching(/not answering\. Reload it \(F5\)/) });
+    expect(out).toEqual({ kind: 'failed', transient: true, text: expect.stringMatching(/not answering\. Reload it \(F5\)/) });
     expect(readAppointments).toHaveBeenCalledTimes(2);
     expect(send).not.toHaveBeenCalled();
   });

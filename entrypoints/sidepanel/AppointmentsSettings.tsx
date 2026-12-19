@@ -1,24 +1,19 @@
 import { useEffect, useState } from 'react';
 import { TOKEN_KEY } from '@/src/api/sendAppointments';
 import type { SendAppointmentsResponse } from '@/src/messages';
-import { validateEndpoint, type Settings } from '@/src/settings/settings';
-import { saveSettings } from '@/src/settings/settingsStore';
+import { SERVER_URL, type Settings } from '@/src/settings/settings';
 
 type Notice = { kind: 'ok' | 'bad'; text: string } | null;
 
 interface Props {
   settings: Settings;
-  onSaved(next: Settings): void;
 }
 
 /** Where exported appointments are sent. The session itself comes from the Dr. Priya web app; the token is kept only until the browser closes. */
-function AppointmentsSettings({ settings, onSaved }: Props) {
-  const [url, setUrl] = useState(settings.appointmentsUrl);
+function AppointmentsSettings({ settings }: Props) {
   const [signedIn, setSignedIn] = useState(false);
   const [notice, setNotice] = useState<Notice>(null);
   const [busy, setBusy] = useState(false);
-
-  const dirty = url !== settings.appointmentsUrl;
 
   // The token itself stays with the background worker; here we only learn whether there is one.
   useEffect(() => {
@@ -30,32 +25,6 @@ function AppointmentsSettings({ settings, onSaved }: Props) {
     browser.storage.onChanged.addListener(onChanged);
     return () => browser.storage.onChanged.removeListener(onChanged);
   }, []);
-
-  async function save() {
-    setNotice(null);
-    setBusy(true);
-    try {
-      // Clearing the URL turns sending off.
-      if (!url.trim()) {
-        const next = await saveSettings({ appointmentsUrl: '' });
-        onSaved(next);
-        return setNotice({ kind: 'ok', text: 'Saved. The server is off.' });
-      }
-      const check = validateEndpoint(url, 'appointments service');
-      if (!check.ok) return setNotice({ kind: 'bad', text: check.error });
-      // Must run inside this click: Chrome only shows the permission prompt for a user gesture.
-      const granted = await browser.permissions.request({ origins: [check.originPattern] });
-      if (!granted) return setNotice({ kind: 'bad', text: `Access to ${check.host} was not granted, so appointments cannot be sent there.` });
-      const next = await saveSettings({ appointmentsUrl: check.url });
-      setUrl(next.appointmentsUrl);
-      onSaved(next);
-      setNotice({ kind: 'ok', text: 'Saved.' });
-    } catch (err) {
-      setNotice({ kind: 'bad', text: err instanceof Error ? err.message : String(err) });
-    } finally {
-      setBusy(false);
-    }
-  }
 
   async function test() {
     setNotice(null);
@@ -74,29 +43,9 @@ function AppointmentsSettings({ settings, onSaved }: Props) {
     <>
       <section className="settings-block" aria-labelledby="server-h">
         <h2 id="server-h">Server</h2>
-        <p className="hint">Where ChartFill gets the desk's bookings. Leave empty to turn it off.</p>
-        <label className="field">
-          <span>Server address</span>
-          <input
-            type="url"
-            inputMode="url"
-            placeholder="https://api.service.example/appointments"
-            value={url}
-            onChange={(e) => setUrl(e.target.value)}
-            autoComplete="off"
-            spellCheck={false}
-          />
-        </label>
+        <p className="hint">ChartFill sends to {new URL(SERVER_URL).host}.</p>
         <div className="actions">
-          <button className="primary" onClick={save} disabled={busy || !dirty}>
-            Save
-          </button>
-          <button
-            className="secondary"
-            onClick={test}
-            disabled={busy || dirty || !settings.appointmentsUrl || !signedIn}
-            title={dirty ? 'Save first' : !signedIn ? 'Not connected' : undefined}
-          >
+          <button className="secondary" onClick={test} disabled={busy || !settings.appointmentsUrl || !signedIn} title={!signedIn ? 'Not connected' : undefined}>
             Test connection
           </button>
         </div>

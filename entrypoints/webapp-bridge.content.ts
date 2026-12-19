@@ -1,5 +1,6 @@
 import {
   isBookInEhrRequest,
+  isSyncCalendarNowRequest,
   isFillExamRequest,
   isMarkExamSavedRequest,
   isExamFillStatusRequest,
@@ -12,6 +13,7 @@ import {
   isReadEhrDayRequest,
   isSearchEhrPatientsRequest,
   type BookInEhrResponse,
+  type SyncCalendarNowResponse,
   type FillExamResponse,
   type MarkExamSavedResponse,
   type ExamFillStatusResponse,
@@ -158,6 +160,16 @@ export default defineContentScript({
           .sendMessage(request)
           .then((response: BookInEhrResponse) => post({ type: 'BOOK_RESULT', id: data.id, response }))
           .catch(() => post({ type: 'BOOK_RESULT', id: data.id, response: { ok: false, error: noAnswer() } }));
+        return;
+      }
+      // The web app's Refresh: sync the calendar now; the answer comes when the sync is over.
+      if (data.type === 'SYNC') {
+        const request = { type: 'SYNC_CALENDAR_NOW', wait: true };
+        if (!isSyncCalendarNowRequest(request)) return;
+        browser.runtime
+          .sendMessage(request)
+          .then((response: SyncCalendarNowResponse) => post({ type: 'SYNC_RESULT', id: data.id, response }))
+          .catch(() => post({ type: 'SYNC_RESULT', id: data.id, response: { ok: false, error: noAnswer() } }));
         return;
       }
       if (data.type === 'BOOK_STATUS') {

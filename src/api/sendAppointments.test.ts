@@ -155,7 +155,7 @@ describe('sendAppointments', () => {
     const spy = vi.fn();
     const f = spy as unknown as typeof fetch;
     const p = payload([appt()]);
-    expect(await failure(sendAppointments(p, deps({ settings: DEFAULT_SETTINGS, fetch: f })))).toMatch(/appointments service URL/);
+    expect(await failure(sendAppointments(p, deps({ settings: { ...DEFAULT_SETTINGS, appointmentsUrl: '' }, fetch: f })))).toMatch(/appointments service URL/);
     expect(await failure(sendAppointments(p, deps({ token: null, fetch: f })))).toMatch(/not connected/);
     expect(await failure(sendAppointments(p, deps({ hasPermission: async () => false, fetch: f })))).toMatch(/not allowed to contact svc\.example/);
     expect(await failure(sendAppointments(p, deps({ settings: { ...configured, appointmentsUrl: 'http://svc.example' }, fetch: f })))).toMatch(/https/);

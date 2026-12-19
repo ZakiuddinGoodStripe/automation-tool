@@ -12,10 +12,3 @@ export async function loadSettings(): Promise<Settings> {
   }
   return settings;
 }
-
-/** Merges a patch into the saved settings. */
-export async function saveSettings(patch: Partial<Settings>): Promise<Settings> {
-  const next = normalizeSettings({ ...(await loadSettings()), ...patch });
-  await browser.storage.local.set({ [KEY]: next });
-  return next;
-}

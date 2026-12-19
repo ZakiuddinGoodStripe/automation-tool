@@ -19,6 +19,7 @@ const PATHS: Record<string, string> = {
   copy: 'M9 9h10v11H9zM5 15V4h10',
   x: 'M6 6l12 12M18 6L6 18',
   left: 'M15 6l-6 6 6 6',
+  refresh: 'M19 12a7 7 0 11-2.1-5M19 5v4h-4',
 };
 
 export type IconName = keyof typeof PATHS;

@@ -49,6 +49,8 @@ const HELD_STAGE_MS = 30 * 60_000;
 const FIND_VISIT_DAYS = 90;
 // The waits before each automatic retry of a booking whose slot could not be opened (3 retries after the first try).
 const RETRY_WAITS = [60_000, 120_000, 300_000];
+// The wait before the one extra calendar sync after a first "page not answering".
+const SYNC_RETRY_MS = 30_000;
 const SAVE_READ_WAITS = [1000, 1500, 2000, 2500, 3000, 4000, 5000];
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -270,6 +272,42 @@ export function createRunner(deps: SendDeps, runSync: (watching: boolean) => Pro
     }
   }
 
+  // Evidence already used to close a dialog ("request id:stage time"), so one stopped booking never licenses a second close.
+  const strayUsed = new Set<string>();
+  /**
+   * Closes the open Add Appointment dialog (Cancel: nothing is saved) when it is provably the leftover of a booking that
+   * ChartFill opened and stopped on; never a dialog it cannot account for. Only when no stage anywhere is 'filled' (Save
+   * may have been pressed), nobody is watched, no request other than `forId` is running, and another request than `forId`
+   * has a stopped note and an 'opened' or 'patient' stage whose recorded slot IS the open dialog's slot (stages without a
+   * slot never count). True = it closed one (and the dialog is gone).
+   */
+  async function clearStrayDialog(tabId: number, forId?: string): Promise<boolean> {
+    await load();
+    if (state.watching) return false;
+    if (state.busy && state.busy.id !== forId && state.busy.id !== SYNC_JOB) return false;
+    const all = await stages();
+    if (Object.values(all).some((s) => s.step === 'filled')) return false;
+    let proof: [string, Stage] | undefined;
+    try {
+      const dialog = (await browser.tabs.sendMessage(tabId, { type: 'READ_APPT_SLOT' })) as ReadApptSlotResponse | undefined;
+      if (!dialog?.open) return false;
+      proof = Object.entries(all).find(
+        ([id, s]) =>
+          id !== forId && (s.step === 'opened' || s.step === 'patient') && state.notes[id] && s.slot && !strayUsed.has(`${id}:${s.at}`) && !dialogSlotProblem(dialog, s.slot),
+      );
+      if (!proof) return false;
+      await browser.tabs.sendMessage(tabId, { type: 'CLOSE_APPT_DIALOG' });
+      const after = (await browser.tabs.sendMessage(tabId, { type: 'READ_APPT_SLOT' })) as ReadApptSlotResponse | undefined;
+      if (after?.open) return false;
+    } catch {
+      return false;
+    }
+    if (!proof) return false;
+    strayUsed.add(`${proof[0]}:${proof[1].at}`);
+    if (forId) await step(forId, 'Closed the dialog an earlier booking left open (nothing was saved).');
+    return true;
+  }
+
   /**
    * The patient's visits that day before Save, when no stage recorded them (the form was opened by hand, or Fill again
    * cleared the stage): without them every visit the patient already has would count as the new one.
@@ -422,6 +460,10 @@ export function createRunner(deps: SendDeps, runSync: (watching: boolean) => Pro
         ? ((await browser.tabs.sendMessage(tabId, { type: 'READ_APPT_SLOT' })) as ReadApptSlotResponse)
         : null;
     const stage = await stageOf(r.id);
+    // A dialog for another slot, left open by a booking ChartFill stopped on: close it and start this run over (once: the dialog is then gone).
+    if (!chained && apptOpen?.open && stage?.step !== 'filled' && dialogSlotProblem(apptOpen, r.appointment) && (await clearStrayDialog(tabId, r.id))) {
+      return await fill(r, opts);
+    }
     // A patient saved by an earlier run (stage patient or later) must never get a second + Patient form.
     const afterPatient = opts.afterPatient || stage?.step === 'patient' || stage?.step === 'filled';
     // Filled before and the dialog is still open: Save may already have gone through. Never press it again from here.
@@ -467,7 +509,7 @@ export function createRunner(deps: SendDeps, runSync: (watching: boolean) => Pro
         );
       }
       // Not saved: note the patient's visits that day, then open the slot the way the operator would (nothing is saved).
-      await setStage(r.id, { before: stage?.before ?? patientVisitIds(day, r), step: stage?.step === 'patient' ? 'patient' : 'opened', at: Date.now() });
+      await setStage(r.id, { before: stage?.before ?? patientVisitIds(day, r), step: stage?.step === 'patient' ? 'patient' : 'opened', at: Date.now(), slot: { ...r.appointment } });
       await step(r.id, `Opening ${toEhrTime(r.appointment.startTime)} slot…`);
       const opened = (await browser.tabs.sendMessage(tabId, {
         type: 'OPEN_SLOT',
@@ -496,7 +538,7 @@ export function createRunner(deps: SendDeps, runSync: (watching: boolean) => Pro
       })) as ApplyFillResponse;
       if (!filled.ok) throw stop('error', filled.error);
       await save({ reports: { ...state.reports, [r.id]: filled.report } });
-      await setStage(r.id, { before: await visitsBefore(r, tabId), step: 'patient', at: Date.now() });
+      await setStage(r.id, { before: await visitsBefore(r, tabId), step: 'patient', at: Date.now(), slot: { ...r.appointment } });
       await step(r.id, 'Saving the new patient…');
       const savedPatient = (await browser.tabs.sendMessage(tabId, { type: 'PRESS_SAVE', form: 'patient' })) as PressSaveResponse;
       if (savedPatient.ok) return await fill(r, { afterPatient: true });
@@ -775,6 +817,7 @@ export function createRunner(deps: SendDeps, runSync: (watching: boolean) => Pro
     }
   }
 
+  let transientSyncs = 0; // "page not answering" results in a row since the last sent sync
   /** One sync turn. A skipped turn (booking in progress, no calendar) is not a failure: the last result stays as it was. */
   async function syncCalendar() {
     let outcome: SyncOutcome;
@@ -783,8 +826,14 @@ export function createRunner(deps: SendDeps, runSync: (watching: boolean) => Pro
     } catch (err) {
       outcome = { kind: 'failed', text: err instanceof Error ? err.message : String(err) };
     }
-    if (outcome.kind === 'sent') await save({ lastSync: { at: Date.now(), ok: true }, syncWait: null });
-    else if (outcome.kind === 'failed') await save({ lastSync: { at: Date.now(), ok: false, text: outcome.text }, syncWait: null });
+    if (outcome.kind === 'sent') {
+      transientSyncs = 0;
+      await save({ lastSync: { at: Date.now(), ok: true }, syncWait: null });
+    } else if (outcome.kind === 'failed' && outcome.transient && ++transientSyncs === 1) {
+      // The first "page not answering" in a row is often a page still loading: wait, and try once more soon. The alarm is the safety net.
+      await save({ syncWait: 'Waiting for the Eyefinity page to load.' });
+      setTimeout(() => void api.enqueueSync(), SYNC_RETRY_MS);
+    } else if (outcome.kind === 'failed') await save({ lastSync: { at: Date.now(), ok: false, text: outcome.text }, syncWait: null });
     else await save({ syncWait: outcome.reason });
   }
 
@@ -830,7 +879,7 @@ export function createRunner(deps: SendDeps, runSync: (watching: boolean) => Pro
     });
   }
 
-  return {
+  const api = {
     /** Puts a request in line (once) and starts working if idle. `refill` forgets how far it got, so it starts over. */
     async enqueue(id: string, opts: { returnTabId?: number; refill?: boolean } = {}) {
       await load();
@@ -943,5 +992,7 @@ export function createRunner(deps: SendDeps, runSync: (watching: boolean) => Pro
     },
     /** After a restart of the background: carry on with what was waiting. */
     resume: () => void pump(),
+    clearStrayDialog,
   };
+  return api;
 }

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { DEFAULT_SETTINGS, normalizeSettings, validateEndpoint } from './settings';
+import { DEFAULT_SETTINGS, normalizeSettings, SERVER_URL, validateEndpoint } from './settings';
 
 describe('validateEndpoint', () => {
   it('accepts https and returns the permission pattern for the host, without port or path', () => {
@@ -30,6 +30,10 @@ describe('settings', () => {
   it('survives garbage in storage and drops what older versions kept', () => {
     expect(normalizeSettings(undefined)).toEqual(DEFAULT_SETTINGS);
     expect(normalizeSettings({ appointmentsUrl: 5 })).toEqual(DEFAULT_SETTINGS);
-    expect(normalizeSettings({ appointmentsUrl: 'https://a.example/x', mode: 'live', apiKey: 'secret' })).toEqual({ appointmentsUrl: 'https://a.example/x' });
+    expect(normalizeSettings({ appointmentsUrl: 'https://a.example/x', mode: 'live', apiKey: 'secret' })).toEqual({ appointmentsUrl: SERVER_URL });
+  });
+
+  it('ignores a stored server address: the server is fixed', () => {
+    expect(normalizeSettings({ appointmentsUrl: 'https://other.example/' }).appointmentsUrl).toBe(SERVER_URL);
   });
 });

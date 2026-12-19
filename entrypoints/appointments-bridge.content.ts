@@ -4,7 +4,6 @@ import {
   findVisitById,
   dataUrl,
   parseDateKey,
-  readServiceTypes,
   toPatientDetails,
   toRawEvents,
   waitForSettle,
@@ -450,7 +449,7 @@ export default defineContentScript({
           const read = await collectAppointments(fetchEvents, from, to, oneProviderId());
           // A provider switched mid-read would tag one provider's visits as another's, and the sync would remove the first's.
           if (readResource().join('\n') !== shown.join('\n')) throw new Error('The provider in the Resource box changed during the read. Read again.');
-          return { ...read, appointments: withProvider(read.appointments, shown), provider: shownProvider(shown), services: readServiceTypes(document.querySelector<HTMLSelectElement>('select#filterServiceSelect')) };
+          return { ...read, appointments: withProvider(read.appointments, shown), provider: shownProvider(shown) };
         });
         // Read-only: asks for each patient's record the same way the page's own patient panel does.
         const lookupFailures = await attachPatientDetails(result.appointments, fetchPatientDetails);

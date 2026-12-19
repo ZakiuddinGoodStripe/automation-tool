@@ -1,8 +1,6 @@
-import { JSDOM } from 'jsdom';
 import { describe, expect, it } from 'vitest';
 import {
   buildExport,
-  readServiceTypes,
   collectAppointments,
   dataUrl,
   findVisitById,
@@ -280,33 +278,6 @@ describe('buildExport', () => {
       count: 1,
       exportedAt: '2026-11-03T00:00:00.000Z',
     });
-  });
-
-  it('carries the service types only when there are some', () => {
-    const list = [{ id: '197367', name: 'Comprehensive Exam - New Pt. - Self Pay' }];
-    const base: [string, string, Appointment[], Date, string] = ['2026-11-01', '2026-11-07', [], new Date('2026-11-03T00:00:00Z'), 'exp-1'];
-    expect(buildExport(...base, undefined, list).services).toEqual(list);
-    expect(buildExport(...base, undefined, [])).not.toHaveProperty('services');
-    expect(buildExport(...base)).not.toHaveProperty('services');
-  });
-});
-
-describe('readServiceTypes', () => {
-  const select = (html: string) => new JSDOM(`<select id="filterServiceSelect">${html}</select>`).window.document.querySelector('select');
-
-  it('keeps the office service types (numeric id above 0) in Eyefinity order', () => {
-    const el = select(
-      '<option value="-1">All</option><option value="0">Any Service Type</option>' +
-        '<option value="2622944"> Treatment Package </option><option value="197378">92310.3 -RGP Contact Lens Fit</option><option value="5">  </option><option value="x">Odd</option>',
-    );
-    expect(readServiceTypes(el)).toEqual([
-      { id: '2622944', name: 'Treatment Package' },
-      { id: '197378', name: '92310.3 -RGP Contact Lens Fit' },
-    ]);
-  });
-
-  it('is empty without the select', () => {
-    expect(readServiceTypes(null)).toEqual([]);
   });
 });
 

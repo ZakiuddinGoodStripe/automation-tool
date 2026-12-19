@@ -33,13 +33,6 @@ describe('runCalendarSync', () => {
     expect(send).toHaveBeenCalledWith(expect.objectContaining({ from: '2026-11-30', to: '2026-12-06', count: 1, appointments: [appt] }));
   });
 
-  it('passes the service types of the read on to send', async () => {
-    const services = [{ id: '197378', name: '92310.3 -RGP Contact Lens Fit' }];
-    const { deps, send } = make({ readAppointments: async () => ({ ok: true, appointments: [appt], incompleteWeeks: [], services }) });
-    await runCalendarSync(deps, false);
-    expect(send).toHaveBeenCalledWith(expect.objectContaining({ services }));
-  });
-
   it('never sends a read with incomplete weeks', async () => {
     const { deps, send } = make({ readAppointments: async () => ({ ok: true, appointments: [appt], incompleteWeeks: ['2026-12-06'] }) });
     expect((await runCalendarSync(deps, false)).kind).toBe('failed');
@@ -158,13 +151,12 @@ describe('runCalendarSync when the Eyefinity page is reloading', () => {
 });
 
 describe('runCalendarSync, wide (today..+60)', () => {
-  it('reads and sends today..today+60 with the provider and services', async () => {
-    const services = [{ id: '1', name: 'Exam' }];
-    const readAppointments = vi.fn(async () => ({ ok: true as const, appointments: [appt], incompleteWeeks: [] as string[], provider: 'Dr P', services }));
+  it('reads and sends today..today+60 with the provider', async () => {
+    const readAppointments = vi.fn(async () => ({ ok: true as const, appointments: [appt], incompleteWeeks: [] as string[], provider: 'Dr P' }));
     const { deps, send } = make({ readAppointments });
     expect(await runCalendarSync(deps, false, 60)).toEqual({ kind: 'sent' });
     expect(readAppointments).toHaveBeenCalledWith(7, '2026-11-30', '2027-01-29');
-    expect(send).toHaveBeenCalledWith(expect.objectContaining({ from: '2026-11-30', to: '2027-01-29', provider: 'Dr P', services, appointments: [appt] }));
+    expect(send).toHaveBeenCalledWith(expect.objectContaining({ from: '2026-11-30', to: '2027-01-29', provider: 'Dr P', appointments: [appt] }));
   });
 
   it('only ever reads data: no message other than FETCH_APPOINTMENTS and the dialog check goes to the page', async () => {

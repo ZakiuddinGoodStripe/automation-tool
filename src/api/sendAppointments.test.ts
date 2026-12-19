@@ -119,16 +119,6 @@ describe('sendAppointments', () => {
     expect(JSON.parse(String(spy.mock.calls[0]![1].body))).not.toHaveProperty('provider');
   });
 
-  it('sends Eyefinity service types with the sync, and omits the key when there are none', async () => {
-    const services = [{ id: '197378', name: '92310.3 -RGP Contact Lens Fit' }];
-    const spy = vi.fn(async (_u: string, _i: RequestInit) => json(syncAnswer()));
-    const base: [string, string, Appointment[], Date, string, undefined] = ['2026-11-01', '2026-11-07', [], new Date('2026-11-03T00:00:00Z'), 'exp-1', undefined];
-    await sendAppointments(buildExport(...base, services), deps({ fetch: spy as unknown as typeof fetch }));
-    expect(JSON.parse(String(spy.mock.calls[0]![1].body)).services).toEqual(services);
-    await sendAppointments(buildExport(...base, []), deps({ fetch: spy as unknown as typeof fetch }));
-    expect(JSON.parse(String(spy.mock.calls[1]![1].body))).not.toHaveProperty('services');
-  });
-
   it('reports refused appointments from the answer', async () => {
     const f = (async (u: string) =>
       u.endsWith('static-options') ? json(options) : json(syncAnswer({ received: 2, saved: 1, failed: 1, checkInIds: [5] }))) as unknown as typeof fetch;

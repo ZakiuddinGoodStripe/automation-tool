@@ -82,7 +82,7 @@ export interface FetchAppointmentsRequest {
 }
 
 export type FetchAppointmentsResponse =
-  | { ok: true; appointments: Appointment[]; incompleteWeeks: string[]; lookupFailures?: number; provider?: string; services?: { id: string; name: string }[] }
+  | { ok: true; appointments: Appointment[]; incompleteWeeks: string[]; lookupFailures?: number; provider?: string }
   | { ok: false; error: string };
 
 export function isFetchAppointmentsRequest(message: unknown): message is FetchAppointmentsRequest {

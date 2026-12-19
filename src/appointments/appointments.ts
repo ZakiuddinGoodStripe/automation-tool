@@ -413,8 +413,6 @@ export interface AppointmentExport {
   appointments: Appointment[];
   /** The provider shown in the Resource box when the read was made; absent unless exactly one was shown. */
   provider?: string;
-  /** Eyefinity's service types, in its order; absent when the page showed none. */
-  services?: { id: string; name: string }[];
 }
 
 export function buildExport(
@@ -424,22 +422,10 @@ export function buildExport(
   now = new Date(),
   exportId: string = crypto.randomUUID(),
   provider?: string,
-  services?: { id: string; name: string }[],
 ): AppointmentExport {
   return {
     kind: 'appointments', exportId, exportedAt: now.toISOString(), from, to, count: appointments.length, appointments,
     ...(provider ? { provider } : {}),
-    ...(services && services.length > 0 ? { services } : {}),
   };
 }
 
-/** The office's service types from the calendar toolbar's filter: the options whose value is a number above 0 (not All / Any). */
-export function readServiceTypes(select: HTMLSelectElement | null): { id: string; name: string }[] {
-  if (!select) return [];
-  const out: { id: string; name: string }[] = [];
-  for (const o of Array.from(select.options)) {
-    const name = (o.textContent ?? '').trim();
-    if (Number(o.value) > 0 && name) out.push({ id: o.value, name });
-  }
-  return out;
-}

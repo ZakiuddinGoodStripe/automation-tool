@@ -239,7 +239,6 @@ export async function sendAppointments(payload: AppointmentExport, deps: SendDep
     // Only the provider the read was made for can be seen missing; without one the service removes nothing.
     ...(payload.provider ? { provider: payload.provider } : {}),
     // Eyefinity's service types; the service keeps its stored list when none are sent.
-    ...(payload.services && payload.services.length > 0 ? { services: payload.services } : {}),
     appointments: payload.appointments.map((a) =>
       toCheckIn(a, pickPaymentMode(modes, hasInsurance(a.medicalInsurance) || hasInsurance(a.visionInsurance))),
     ),

@@ -156,3 +156,48 @@ describe('runCalendarSync when the Eyefinity page is reloading', () => {
     expect(readAppointments).toHaveBeenCalledTimes(1);
   });
 });
+
+describe('runCalendarSync, wide (today..+60)', () => {
+  it('reads and sends today..today+60 with the provider and services', async () => {
+    const services = [{ id: '1', name: 'Exam' }];
+    const readAppointments = vi.fn(async () => ({ ok: true as const, appointments: [appt], incompleteWeeks: [] as string[], provider: 'Dr P', services }));
+    const { deps, send } = make({ readAppointments });
+    expect(await runCalendarSync(deps, false, 60)).toEqual({ kind: 'sent' });
+    expect(readAppointments).toHaveBeenCalledWith(7, '2026-11-30', '2027-01-29');
+    expect(send).toHaveBeenCalledWith(expect.objectContaining({ from: '2026-11-30', to: '2027-01-29', provider: 'Dr P', services, appointments: [appt] }));
+  });
+
+  it('only ever reads data: no message other than FETCH_APPOINTMENTS and the dialog check goes to the page', async () => {
+    const messages: string[] = [];
+    vi.stubGlobal('browser', { tabs: { sendMessage: async (_id: number, m: { type: string }) => (messages.push(m.type), { ok: true, appointments: [], incompleteWeeks: [] }) } });
+    const { deps } = make({
+      dialogOpen: async (id) => ((await browser.tabs.sendMessage(id, { type: 'READ_APPT_SLOT' })), false),
+      readAppointments: async (id, from, to) => (await browser.tabs.sendMessage(id, { type: 'FETCH_APPOINTMENTS', from, to })) as never,
+    });
+    await runCalendarSync(deps, false, 60);
+    vi.unstubAllGlobals();
+    expect(messages).toEqual(['READ_APPT_SLOT', 'FETCH_APPOINTMENTS']);
+  });
+
+  it('does not send when any week failed to load', async () => {
+    const { deps, send } = make({ readAppointments: async () => ({ ok: true, appointments: [appt], incompleteWeeks: ['2026-12-20'] }) });
+    expect((await runCalendarSync(deps, false, 60)).kind).toBe('failed');
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it('skips like the 5-minute sync: new-patient form, no server, signed out, no tab, dialog open', async () => {
+    for (const [over, watching, reason] of [
+      [{}, true, 'A new patient form is open.'],
+      [{ loadSettings: async () => ({ ...DEFAULT_SETTINGS, appointmentsUrl: '' }) }, false, 'No server set.'],
+      [{ isSignedIn: async () => false }, false, 'Not signed in.'],
+      [{ findEyefinityTab: async () => null }, false, 'Eyefinity is not open.'],
+      [{ dialogOpen: async () => true }, false, 'A booking dialog is open in Eyefinity.'],
+    ] as const) {
+      const { deps, send, readAppointments } = make(over);
+      expect(await runCalendarSync(deps, watching, 60)).toEqual({ kind: 'skipped', reason });
+      expect(readAppointments).not.toHaveBeenCalled();
+      expect(send).not.toHaveBeenCalled();
+    }
+  });
+});
+

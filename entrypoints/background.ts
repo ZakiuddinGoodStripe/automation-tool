@@ -128,9 +128,10 @@ const sendDeps: SendDeps = {
 
 // Does each request's Eyefinity task, one at a time, with or without the side panel.
 const SYNC_ALARM = 'calendar-sync';
+const SYNC_WIDE_ALARM = 'calendar-sync-wide';
 const SYNC_ON_LOAD_QUIET_MS = 2 * 60_000; // no extra sync when the last one worked this recently
 const SYNC_WAIT_MAX_MS = 90_000;
-const runner = createRunner(sendDeps, (watching) =>
+const runner = createRunner(sendDeps, (watching, daysAhead) =>
   runCalendarSync(
     {
       loadSettings,
@@ -150,6 +151,7 @@ const runner = createRunner(sendDeps, (watching) =>
       },
     },
     watching,
+    daysAhead,
   ),
 );
 
@@ -228,8 +230,11 @@ export default defineBackground(() => {
   // Keeps the server's copy of the Eyefinity calendar current: every 5 minutes, as a job in the runner's queue.
   // Creating an alarm with the same name replaces it, so this is safe on every start.
   browser.alarms.create(SYNC_ALARM, { periodInMinutes: 5, delayInMinutes: 1 });
+  // Hourly, the next 60 days too (a plain data read: it never changes what the operator sees in Eyefinity).
+  browser.alarms.create(SYNC_WIDE_ALARM, { periodInMinutes: 60, delayInMinutes: 3 });
   browser.alarms.onAlarm.addListener((alarm) => {
     if (alarm.name === SYNC_ALARM) void runner.enqueueSync();
+    if (alarm.name === SYNC_WIDE_ALARM) void runner.enqueueSync(true);
     if (alarm.name === HEAL_ALARM) {
       void heal();
       void runner.renewHeldClaims();

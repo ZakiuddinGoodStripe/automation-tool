@@ -18,6 +18,7 @@ import type {
 import { ClaimRefusedError, type SendDeps } from '../api/sendAppointments';
 import { listPendingRequests, markEhrConfirmation, markRequestCancelled, markRequestScheduled } from '../api/pendingRequests';
 import { claimRequest, clientId } from '../api/claimRequest';
+import { sendEhrNote } from '../api/ehrNote';
 import { exactRow } from '../patientSearch/pickRow';
 import { dialogSlotProblem } from '../calendar/openSlot';
 import {
@@ -34,9 +35,9 @@ import {
   type SavedMatch,
 } from '../appointments/pendingRequests';
 import { clinicDayKey, parseDateKey, toDateKey, type Appointment } from '../appointments/appointments';
-import type { SyncOutcome } from './calendarSync';
+import { DAYS_AHEAD, WIDE_DAYS_AHEAD, type SyncOutcome } from './calendarSync';
 import { readExamTabs } from './examTabs';
-import { EMPTY_RUN_STATE, RUN_LOG_KEY, RUN_STATE_KEY, restoreRunState, STAGE_REQUESTS_KEY, STAGES_KEY, SYNC_JOB, type Note, type RunState, type Stage } from './runState';
+import { EMPTY_RUN_STATE, RUN_LOG_KEY, RUN_STATE_KEY, restoreRunState, STAGE_REQUESTS_KEY, STAGES_KEY, SYNC_JOB, SYNC_WIDE_JOB, isSyncJob, type Note, type RunState, type Stage } from './runState';
 
 // The Eyefinity runner, in the background: does each request's Eyefinity task start to finish, one at a time, whether
 // or not the side panel is open. Started by the web app (Create, Confirm) and by the panel's buttons.
@@ -51,6 +52,7 @@ const FIND_VISIT_DAYS = 90;
 const RETRY_WAITS = [60_000, 120_000, 300_000];
 // The wait before the one extra calendar sync after a first "page not answering".
 const SYNC_RETRY_MS = 30_000;
+const SYNC_DAYS_AHEAD = DAYS_AHEAD;
 const SAVE_READ_WAITS = [1000, 1500, 2000, 2500, 3000, 4000, 5000];
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -149,7 +151,7 @@ async function eyefinityTabId(): Promise<number> {
 }
 
 /** `runSync`: the calendar sync job (see calendarSync.ts); `watching` is true while a new-patient form is being waited on. */
-export function createRunner(deps: SendDeps, runSync: (watching: boolean) => Promise<SyncOutcome>) {
+export function createRunner(deps: SendDeps, runSync: (watching: boolean, daysAhead: number) => Promise<SyncOutcome>) {
   let state: RunState = { ...EMPTY_RUN_STATE };
   let loaded: Promise<void> | null = null;
   let pumping = false;
@@ -179,6 +181,8 @@ export function createRunner(deps: SendDeps, runSync: (watching: boolean) => Pro
     const notes = { ...state.notes };
     if (note) notes[id] = note;
     else delete notes[id];
+    // The service keeps the note too (it knows two kinds: a 'refill' stop goes as an error), so every desk sees it and it outlives this browser. Fire and forget: never blocks or fails a booking.
+    if (!isSyncJob(id)) void Promise.resolve().then(() => sendEhrNote(id, note && { kind: note.kind === 'info' ? 'info' : 'error', text: note.text }, deps)).catch((err) => console.warn('ChartFill: could not send the note to the service', err));
     return save({ notes });
   };
 
@@ -284,7 +288,7 @@ export function createRunner(deps: SendDeps, runSync: (watching: boolean) => Pro
   async function clearStrayDialog(tabId: number, forId?: string): Promise<boolean> {
     await load();
     if (state.watching) return false;
-    if (state.busy && state.busy.id !== forId && state.busy.id !== SYNC_JOB) return false;
+    if (state.busy && state.busy.id !== forId && !isSyncJob(state.busy.id)) return false;
     const all = await stages();
     if (Object.values(all).some((s) => s.step === 'filled')) return false;
     let proof: [string, Stage] | undefined;
@@ -819,12 +823,17 @@ export function createRunner(deps: SendDeps, runSync: (watching: boolean) => Pro
 
   let transientSyncs = 0; // "page not answering" results in a row since the last sent sync
   /** One sync turn. A skipped turn (booking in progress, no calendar) is not a failure: the last result stays as it was. */
-  async function syncCalendar() {
+  async function syncCalendar(daysAhead = SYNC_DAYS_AHEAD) {
     let outcome: SyncOutcome;
     try {
-      outcome = await runSync(Boolean(state.watching));
+      outcome = await runSync(Boolean(state.watching), daysAhead);
     } catch (err) {
       outcome = { kind: 'failed', text: err instanceof Error ? err.message : String(err) };
+    }
+    // The hourly wide sync is silent: its result never changes the sync status the 5-minute sync shows; the next hour tries again.
+    if (daysAhead !== SYNC_DAYS_AHEAD) {
+      if (outcome.kind === 'failed') console.warn('ChartFill: wide calendar sync failed:', outcome.text);
+      return;
     }
     if (outcome.kind === 'sent') {
       transientSyncs = 0;
@@ -844,9 +853,9 @@ export function createRunner(deps: SendDeps, runSync: (watching: boolean) => Pro
     try {
       while (state.queue.length && !watch) {
         const [id, ...rest] = state.queue;
-        if (id === SYNC_JOB) {
-          await save({ queue: rest, busy: { id, step: 'Syncing the calendar…' } });
-          await syncCalendar();
+        if (isSyncJob(id)) {
+          await save({ queue: rest, busy: { id: id!, step: 'Syncing the calendar…' } });
+          await syncCalendar(id === SYNC_WIDE_JOB ? WIDE_DAYS_AHEAD : SYNC_DAYS_AHEAD);
           await save({ busy: null });
           continue;
         }
@@ -890,15 +899,16 @@ export function createRunner(deps: SendDeps, runSync: (watching: boolean) => Pro
       void pump();
     },
     /** Puts the calendar sync at the back of the line, unless it is already waiting or running. */
-    async enqueueSync() {
+    async enqueueSync(wide = false) {
       await load();
-      if (state.busy?.id !== SYNC_JOB && !state.queue.includes(SYNC_JOB)) await save({ queue: [...state.queue, SYNC_JOB] });
+      const job = wide ? SYNC_WIDE_JOB : SYNC_JOB;
+      if (state.busy?.id !== job && !state.queue.includes(job)) await save({ queue: [...state.queue, job] });
       void pump();
     },
     /** Where a request stands, for the web app. */
     async status(id: string): Promise<{ state: 'queued' | 'working' | 'stopped' | 'none'; text?: string; retryAt?: number }> {
       await load();
-      if (id === SYNC_JOB) return { state: 'none' };
+      if (isSyncJob(id)) return { state: 'none' };
       if (state.busy?.id === id) return { state: 'working', text: state.busy.step };
       if (state.queue.includes(id)) return { state: 'queued' };
       if (state.retries[id]) {

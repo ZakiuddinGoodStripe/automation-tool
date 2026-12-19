@@ -6,7 +6,7 @@ import PendingView from './PendingView';
 import { BrandMark } from './BrandMark';
 import AppointmentsSettings from './AppointmentsSettings';
 import { connectWebapp, showEyefinity, useConnection, type Connection } from './connection';
-import { EMPTY_RUN_STATE, readRunState, RUN_STATE_KEY, SYNC_JOB, type RunState } from '@/src/ehrRunner/runState';
+import { EMPTY_RUN_STATE, readRunState, RUN_STATE_KEY, SYNC_JOB, isSyncJob, type RunState } from '@/src/ehrRunner/runState';
 import { Icon } from './ui';
 import './App.css';
 
@@ -24,7 +24,7 @@ function App() {
   // The background syncs the calendar; the panel only shows how the last one went.
   const [sync, setSync] = useState<SyncView>({ lastSync: null, syncWait: null, syncing: false });
   useEffect(() => {
-    const pick = (r: RunState): SyncView => ({ lastSync: r.lastSync, syncWait: r.syncWait, syncing: r.busy?.id === SYNC_JOB || r.queue.includes(SYNC_JOB) });
+    const pick = (r: RunState): SyncView => ({ lastSync: r.lastSync, syncWait: r.syncWait, syncing: isSyncJob(r.busy?.id) || r.queue.includes(SYNC_JOB) });
     void readRunState().then((r) => setSync(pick(r)));
     const onChange = (changes: Record<string, { newValue?: unknown }>, area: string) => {
       if (area === 'session' && changes[RUN_STATE_KEY]) setSync(pick({ ...EMPTY_RUN_STATE, ...(changes[RUN_STATE_KEY].newValue as RunState | undefined) }));

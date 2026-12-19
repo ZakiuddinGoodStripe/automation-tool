@@ -8,13 +8,16 @@ vi.mock('../api/pendingRequests', () => ({
   markRequestScheduled: vi.fn(),
 }));
 
+const sendNote = vi.fn();
+vi.mock('../api/ehrNote', () => ({ sendEhrNote: (...a: unknown[]) => sendNote(...a) }));
+
 vi.mock('../api/claimRequest', () => ({ claimRequest: vi.fn(), clientId: async () => 'c1' }));
 
 import { markRequestCancelled, markRequestScheduled } from '../api/pendingRequests';
 import { claimRequest } from '../api/claimRequest';
 import { ClaimRefusedError, SendAppointmentsError } from '../api/sendAppointments';
 import { createRunner, nextLabel } from './runner';
-import { RUN_LOG_KEY, RUN_STATE_KEY, STAGE_REQUESTS_KEY, STAGES_KEY, SYNC_JOB, type RunState } from './runState';
+import { RUN_LOG_KEY, RUN_STATE_KEY, STAGE_REQUESTS_KEY, STAGES_KEY, SYNC_JOB, SYNC_WIDE_JOB, type RunState } from './runState';
 import type { SendDeps } from '../api/sendAppointments';
 import type { SyncOutcome } from './calendarSync';
 
@@ -1564,3 +1567,77 @@ describe('runner clears the dialog a stopped booking left open', () => {
     expect(formOpen).toBe(true);
   });
 });
+
+describe('runner wide sync job and server notes', () => {
+  let session: Record<string, unknown>;
+  const request = {
+    id: 'r1',
+    status: 'approved',
+    patient: { firstName: 'Ann', lastName: 'Lee' },
+    appointment: { type: 'Exam', provider: 'Dr P', date: '2026-12-10', startTime: '09:00', endTime: '09:30' },
+  };
+  const stored = () => session[RUN_STATE_KEY] as RunState;
+
+  beforeEach(() => {
+    session = {};
+    sendNote.mockReset();
+    sendNote.mockResolvedValue(undefined);
+    listPending.mockReset();
+    listPending.mockResolvedValue([]);
+    vi.stubGlobal('browser', {
+      storage: {
+        session: {
+          get: async (k: string) => ({ [k]: session[k] }),
+          set: async (items: Record<string, unknown>) => void Object.assign(session, items),
+        },
+        local: { get: async () => ({}), set: async () => undefined },
+      },
+      tabs: { query: async () => [] },
+    });
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('enqueueSync(true) runs the sync with 60 days ahead, the plain one with 6, and neither shows as a task', async () => {
+    const calls: unknown[][] = [];
+    const runner = createRunner({} as SendDeps, async (...a) => (calls.push(a), { kind: 'sent' }));
+    await runner.enqueueSync();
+    await settle();
+    await runner.enqueueSync(true);
+    await settle();
+    expect(calls).toEqual([[false, 6], [false, 60]]);
+    expect(await runner.status(SYNC_WIDE_JOB)).toEqual({ state: 'none' });
+  });
+
+  it('a wide sync that fails leaves the 5-minute sync status alone', async () => {
+    const runner = createRunner({} as SendDeps, async () => ({ kind: 'failed', text: 'The calendar was not fully read.' }));
+    await runner.enqueueSync(true);
+    await settle();
+    expect(stored().lastSync).toBeNull();
+    expect(stored().queue).toEqual([]);
+  });
+
+  it('sends a stop note to the server, and a clear when the booking starts again', async () => {
+    listPending.mockResolvedValue([request]);
+    vi.mocked(claimRequest).mockRejectedValueOnce(new ClaimRefusedError('Another computer is booking this one.'));
+    const runner = createRunner({} as SendDeps, async () => ({ kind: 'sent' }));
+    await runner.enqueue('r1');
+    await settle();
+    expect(sendNote).toHaveBeenCalledWith('r1', { kind: 'error', text: expect.stringContaining('Another computer') }, expect.anything());
+    expect(sendNote).toHaveBeenCalledWith('r1', null, expect.anything()); // cleared at the start of the run
+    const calls = sendNote.mock.calls.filter((c) => c[0] === 'r1');
+    expect(calls[0]![1]).toBeNull();
+    expect(calls[calls.length - 1]![1]).toMatchObject({ kind: 'error' });
+  });
+
+  it('never throws out of the runner when the note cannot be sent', async () => {
+    sendNote.mockRejectedValue(new Error('offline'));
+    listPending.mockResolvedValue([request]);
+    vi.mocked(claimRequest).mockRejectedValueOnce(new ClaimRefusedError('Another computer is booking this one.'));
+    const runner = createRunner({} as SendDeps, async () => ({ kind: 'sent' }));
+    await runner.enqueue('r1');
+    await settle();
+    expect(stored().notes.r1).toMatchObject({ kind: 'error' });
+    expect(stored().busy).toBeNull();
+  });
+});
+

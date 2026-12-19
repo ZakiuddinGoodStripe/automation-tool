@@ -3,7 +3,7 @@ import type { CheckCalendarResponse, FetchPendingRequestsResponse, StopEhrTaskRe
 import { isShortcutMessage } from '@/src/messages';
 import { nearestDay, taskKind, toConfirmationLabel, toEhrTime, type PendingRequest } from '@/src/appointments/pendingRequests';
 import { nextLabel } from '@/src/ehrRunner/runner';
-import { EMPTY_RUN_STATE, readRunState, RUN_STATE_KEY, STAGES_KEY, SYNC_JOB, type RunState, type Stage } from '@/src/ehrRunner/runState';
+import { EMPTY_RUN_STATE, readRunState, RUN_STATE_KEY, STAGES_KEY, isSyncJob, type RunState, type Stage } from '@/src/ehrRunner/runState';
 import type { Settings } from '@/src/settings/settings';
 import { FieldReport } from './ResultRow';
 import { connectWebapp, showEyefinity, type Connection } from './connection';
@@ -190,7 +190,7 @@ function PendingView({ settings, conn, onCount, onSettings }: { settings: Settin
   // A run started: show its day and card. A run ended: reload the list (done ones drop off).
   const lastBusy = useRef<string | null>(null);
   useEffect(() => {
-    if (busyId && busyId !== SYNC_JOB && busyId !== lastBusy.current) {
+    if (busyId && !isSyncJob(busyId) && busyId !== lastBusy.current) {
       setCurrentId(busyId);
       const r = requests?.find((x) => x.id === busyId);
       if (r) setPickedDay(r.appointment.date);
@@ -306,7 +306,7 @@ function PendingView({ settings, conn, onCount, onSettings }: { settings: Settin
           {otherDay && <> <button type="button" className="link" onClick={() => chooseDay(otherDay)}>Go to {dayHeading(otherDay)}</button></>}
         </p>
       )}
-      {busyId === SYNC_JOB && dayRequests.length > 0 && (
+      {isSyncJob(busyId) && dayRequests.length > 0 && (
         <p className="busy-step" aria-live="polite">
           <span className="spinner" aria-hidden="true" />
           {run.busy?.step || 'Sending the Eyefinity calendar…'} The buttons work again when it is done.

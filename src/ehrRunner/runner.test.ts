@@ -290,6 +290,7 @@ describe('runner save, the calendar decides', () => {
             case 'CAPTURE_SCHEMA': return { ok: true, request: { formType: 'newAppointmentForm', captureId: 'c' } };
             case 'READ_APPT_SLOT': return { ok: true, open: slotOpen, resource: 'Dr P', date: '12/10/2026', time: '9:00 AM' };
             case 'APPLY_FILL': return { ok: true, report: { results: [], noData: [], notBound: [], labels: {} } };
+            case 'READ_APPT_FIELDS': return { ok: true, open: true, type: 'Exam', typeValue: 'Exam', duration: '30 min.', durationValue: '30', time: '9:00 AM' };
             case 'SET_CONFIRMATION': return { ok: true };
             case 'PRESS_SAVE': return saveReply;
             case 'PRESS_SCHEDULE': return scheduleReply;
@@ -410,8 +411,8 @@ describe('runner save, the calendar decides', () => {
     expect(stored().notes.r1).toMatchObject({ kind: 'info', text: expect.stringContaining('Saved, but not on') });
   });
 
-  it('never presses Save again when the stage is filled and the dialog is still open', async () => {
-    local[STAGES_KEY] = { r1: { before: [], step: 'filled', at: Date.now() } };
+  it('never presses Save again when the stage is filled and the dialog is still open, once the automatic rebooks are used up', async () => {
+    local[STAGES_KEY] = { r1: { before: [], step: 'filled', at: Date.now(), rebooks: 2 } };
     readDay = () => ({ ok: true, appointments: [], areas: null });
     await run();
     expect(sent).not.toContain('PRESS_SAVE');
@@ -481,9 +482,11 @@ describe('runner save, edge cases', () => {
             case 'CAPTURE_SCHEMA': return { ok: true, request: { formType: 'newAppointmentForm', captureId: 'c' } };
             case 'READ_APPT_SLOT': return { ok: true, open: true, resource: 'Dr P', date: '12/10/2026', time: '9:00 AM' };
             case 'APPLY_FILL': return { ok: true, report: { results: [], noData: [], notBound: [], labels: {} } };
+            case 'READ_APPT_FIELDS': return { ok: true, open: true, type: 'Exam', typeValue: 'Exam', duration: '30 min.', durationValue: '30', time: '9:00 AM' };
             case 'SET_CONFIRMATION': return confirmationOk ? { ok: true } : { ok: false, error: 'No confirmation box.' };
             case 'PRESS_SAVE': return stillOpen;
             case 'PRESS_SCHEDULE': return { ok: false, pressed: false, error: 'Eyefinity is not showing its Appointment Validation dialog.' };
+            case 'OPEN_SLOT': return { ok: true };
             case 'READ_DAY': return { ok: true, appointments: [], areas: null };
             case 'CLOSE_APPT_DIALOG': return { ok: true, wasOpen: true };
           }
@@ -497,21 +500,26 @@ describe('runner save, edge cases', () => {
     vi.unstubAllGlobals();
   });
 
-  it("presses Save once: Save leaves the form open, the visit is not found, then Confirm it's saved never presses it again", async () => {
+  it('presses Save once, ever: Save leaves the form open and the visit is never found; later runs never book it again', async () => {
     const runner = createRunner({} as SendDeps, async () => ({ kind: 'sent' }));
-    await runner.enqueue('r1');
-    await vi.advanceTimersByTimeAsync(60_000);
+    const again = async () => {
+      await runner.enqueue('r1');
+      await vi.advanceTimersByTimeAsync(60_000);
+    };
+    await again();
     expect(count('PRESS_SAVE')).toBe(1);
     expect(stored().notes.r1).toMatchObject({ kind: 'error', text: expect.stringContaining('still open') });
-    await runner.enqueue('r1'); // Confirm it's saved
-    await vi.advanceTimersByTimeAsync(60_000);
+    // Eyefinity can save and still leave its form showing: the visit may show late, so it is never booked again by itself.
+    await again();
+    await again();
     expect(count('PRESS_SAVE')).toBe(1);
+    expect(count('OPEN_SLOT')).toBe(0);
     expect(markRequestScheduled).not.toHaveBeenCalled();
-    expect(stored().notes.r1).toMatchObject({ kind: 'refill' });
+    expect(stored().notes.r1).toMatchObject({ kind: 'info', text: expect.stringContaining('Eyefinity accepted the save') });
   });
 
   it('presses no Save when the background restarts in the middle of a Save and the dialog is still open', async () => {
-    local[STAGES_KEY] = { r1: { before: [], step: 'filled', at: Date.now() } };
+    local[STAGES_KEY] = { r1: { before: [], step: 'filled', at: Date.now(), rebooks: 2 } };
     session[RUN_STATE_KEY] = { queue: [], busy: { id: 'r1', step: 'Saving in Eyefinity…' }, notes: {}, reports: {}, watching: null, lastSync: null, syncWait: null };
     const runner = createRunner({} as SendDeps, async () => ({ kind: 'sent' })); // the restarted background: nothing in memory
     runner.resume();
@@ -594,6 +602,7 @@ describe('runner new patient, the stage remembers', () => {
             case 'OPEN_SLOT': formOpen = true; return { ok: true };
             case 'CLICK_NEW_PATIENT': return { ok: false, error: 'Clicked + Patient.' };
             case 'APPLY_FILL': return { ok: true, report: { results: [{ status: 'notReady' }], noData: [], notBound: [], labels: {} } };
+            case 'READ_APPT_FIELDS': return { ok: true, open: true, type: 'Exam', typeValue: 'Exam', duration: '30 min.', durationValue: '30', time: '9:00 AM' };
             case 'CLICK_SEARCH': return { ok: true, found: 0, rows: [] };
           }
           return undefined;
@@ -662,6 +671,7 @@ describe('runner new patient, the watch keeps the claim', () => {
           switch (m.type) {
             case 'CAPTURE_SCHEMA': return { ok: true, request: { formType: 'newPatientForm', captureId: 'c' } };
             case 'APPLY_FILL': return { ok: true, report: { results: [], noData: [], notBound: [], labels: {} } };
+            case 'READ_APPT_FIELDS': return { ok: true, open: true, type: 'Exam', typeValue: 'Exam', duration: '30 min.', durationValue: '30', time: '9:00 AM' };
             case 'PRESS_SAVE': return { ok: false, error: 'Not saved.' };
             case 'READ_DAY': return { ok: true, appointments: [], areas: null };
           }
@@ -741,6 +751,7 @@ describe('runner safeguards against a false or double booking', () => {
   let day: () => unknown;
   let report: unknown;
   let list: unknown[];
+  let formDuration: string;
 
   const slot = { type: 'Exam', provider: 'Dr P', date: '2026-12-10', startTime: '09:00', endTime: '09:30' };
   const request = { id: 'r1', status: 'approved', patient: { firstName: 'Ann', lastName: 'Lee' }, appointment: slot };
@@ -765,6 +776,7 @@ describe('runner safeguards against a false or double booking', () => {
     sent = [];
     reads = [];
     formOpen = true;
+    formDuration = '30 min.';
     day = () => ok();
     report = emptyReport;
     list = [request];
@@ -790,6 +802,7 @@ describe('runner safeguards against a false or double booking', () => {
             case 'CAPTURE_SCHEMA': return formOpen ? { ok: true, request: { formType: 'newAppointmentForm', captureId: 'c' } } : { ok: false, error: 'No form.' };
             case 'READ_APPT_SLOT': return { ok: true, open: formOpen, resource: 'Dr P', date: '12/10/2026', time: '9:00 AM' };
             case 'APPLY_FILL': return { ok: true, report };
+            case 'READ_APPT_FIELDS': return { ok: true, open: true, type: 'Exam', typeValue: 'Exam', duration: formDuration, durationValue: formDuration, time: '9:00 AM' };
             case 'SET_CONFIRMATION': return { ok: true };
             case 'PRESS_SAVE': return { ok: true };
             case 'CLOSE_APPT_DIALOG': return { ok: true, wasOpen: true };
@@ -838,6 +851,7 @@ describe('runner safeguards against a false or double booking', () => {
         switch (m.type) {
           case 'CAPTURE_SCHEMA': return { ok: true, request: { formType: 'newPatientForm', captureId: 'c' } };
           case 'APPLY_FILL': return { ok: true, report };
+          case 'READ_APPT_FIELDS': return { ok: true, open: true, type: 'Exam', typeValue: 'Exam', duration: formDuration, durationValue: formDuration, time: '9:00 AM' };
           case 'PRESS_SAVE': return { ok: false, error: 'Not saved.' };
           case 'READ_DAY': reads.push(m); return ok(visit('old', '08:00'));
         }
@@ -957,8 +971,16 @@ describe('runner safeguards against a false or double booking', () => {
   describe('E: Save only when every field filled', () => {
     const fieldReport = (key: string, status: string, value?: string) => ({ results: [{ key, label: key, status, value }], noData: [], notBound: [], labels: {} });
 
+    it('does not press Save when Duration comes back kept and the form still shows another length', async () => {
+      report = fieldReport('appointment.duration', 'kept', '20 min.');
+      formDuration = '20 min.'; // Eyefinity's own default stays, whatever is written
+      await run();
+      expect(savePressed()).toBe(false);
+      expect(stored().notes.r1).toMatchObject({ kind: 'error', text: expect.stringMatching(/Duration.*20 min\..*30 min\./) });
+      expect(stage()).toMatchObject({ step: 'filled' });
+    });
+
     it.each([
-      ['appointment.duration', 'kept', '45 min.', 'Duration'],
       ['appointment.startTime', 'invalid', '', 'Time'],
       ['appointment.type', 'notFound', undefined, 'Service type'],
     ])('does not press Save when %s comes back %s', async (key, status, value, title) => {
@@ -1260,6 +1282,7 @@ describe('runner retries a slot that could not be opened', () => {
             case 'CAPTURE_SCHEMA': return formOpen ? { ok: true, request: { formType: 'newAppointmentForm', captureId: 'c' } } : { ok: false, error: 'No form.' };
             case 'READ_APPT_SLOT': return { ok: true, open: formOpen, resource: 'Dr P', date: '12/10/2026', time: '9:00 AM' };
             case 'APPLY_FILL': return { ok: true, report: { results: [], noData: [], notBound: [], labels: {} } };
+            case 'READ_APPT_FIELDS': return { ok: true, open: true, type: 'Exam', typeValue: 'Exam', duration: '30 min.', durationValue: '30', time: '9:00 AM' };
             case 'SET_CONFIRMATION': return { ok: true };
             case 'PRESS_SAVE': return { ok: true };
             case 'CLOSE_APPT_DIALOG': return { ok: true, wasOpen: true };
@@ -1473,6 +1496,7 @@ describe('runner clears the dialog a stopped booking left open', () => {
             case 'CAPTURE_SCHEMA': return formOpen ? { ok: true, request: { formType: 'newAppointmentForm', captureId: 'c' } } : { ok: false, error: 'No form.' };
             case 'READ_APPT_SLOT': return { ok: true, open: formOpen, resource: 'Dr P', date: '12/10/2026', time: dialogTime };
             case 'APPLY_FILL': return { ok: true, report: { results: [], noData: [], notBound: [], labels: {} } };
+            case 'READ_APPT_FIELDS': return { ok: true, open: true, type: 'Exam', typeValue: 'Exam', duration: '30 min.', durationValue: '30', time: '10:00 AM' };
             case 'SET_CONFIRMATION': return { ok: true };
             case 'PRESS_SAVE': return { ok: true };
             case 'CLOSE_APPT_DIALOG': formOpen = false; return { ok: true, wasOpen: true };

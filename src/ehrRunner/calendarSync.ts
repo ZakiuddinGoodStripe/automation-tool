@@ -13,10 +13,6 @@ export interface CalendarSyncDeps {
   loadSettings(): Promise<Settings>;
   isSignedIn(): Promise<boolean>;
   findEyefinityTab(): Promise<{ id: number } | null>;
-  /** Is a booking dialog (Add Appointment, or Add New Patient inside it) open in that Eyefinity tab right now? */
-  dialogOpen(tabId: number): Promise<boolean>;
-  /** Closes the dialog when the runner can prove it is a stopped booking's leftover; true = it closed one. */
-  clearStrayDialog(tabId: number): Promise<boolean>;
   readAppointments(tabId: number, from: string, to: string): Promise<FetchAppointmentsResponse | undefined>;
   send(payload: AppointmentExport): Promise<unknown>;
   now(): Date;
@@ -30,8 +26,8 @@ const pageGone = (err: unknown) => /Receiving end does not exist|message channel
 
 /**
  * Reads today and the next six days from the open Eyefinity calendar and sends them to the server (which updates a visit
- * it already has). Runs as a job in the runner's queue, so it never overlaps a booking task. It skips without reading
- * while a booking dialog is open in Eyefinity (a half-done booking left behind does not hold it), and never sends a partial read: the server would take the missing days for cancellations.
+ * it already has). Runs as a job in the runner's queue, so it never overlaps a booking task. The read is a plain data
+ * fetch, so an open booking dialog does not matter (nothing on the screen is touched). It never sends a partial read: the server would take the missing days for cancellations.
  * `daysAhead`: 6 for the 5-minute sync, 60 for the hourly one (a plain data read either way: it never switches the calendar the operator sees).
  * `watching`: the runner is waiting on an open new-patient form.
  */
@@ -43,7 +39,6 @@ export async function runCalendarSync(deps: CalendarSyncDeps, watching: boolean,
   if (!(await deps.isSignedIn())) return skip('Not signed in.');
   const tab = await deps.findEyefinityTab();
   if (!tab) return skip('Eyefinity is not open.');
-  if ((await deps.dialogOpen(tab.id)) && !(await deps.clearStrayDialog(tab.id))) return skip('A booking dialog is open in Eyefinity.');
   const from = clinicDayKey(now);
   const to = new Date(Date.parse(`${from}T00:00:00Z`) + daysAhead * 86_400_000).toISOString().slice(0, 10);
   // The Eyefinity page may be reloading (signed in again, F5, another page): wait for it, and ask once more.

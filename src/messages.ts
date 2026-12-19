@@ -52,6 +52,8 @@ export function isCaptureSchemaRequest(message: unknown): message is CaptureSche
 export interface ApplyFillRequest {
   type: 'APPLY_FILL';
   response: FieldResponse;
+  /** Keys whose drop-down is set even when it already holds another value (a default the page chose itself). Never the time. */
+  overwrite?: string[];
 }
 
 export interface FillReport {
@@ -242,6 +244,16 @@ export interface ReadApptSlotRequest {
 export type ReadApptSlotResponse = { ok: true; open: boolean; resource: string; date: string; time: string };
 export const isReadApptSlotRequest = (m: unknown): m is ReadApptSlotRequest =>
   typeof m === 'object' && m !== null && (m as { type?: unknown }).type === 'READ_APPT_SLOT';
+
+/** Background -> Eyefinity tab: read what the Add Appointment dialog's Service type, Duration and Time show now (read-only). */
+export interface ReadApptFieldsRequest {
+  type: 'READ_APPT_FIELDS';
+}
+export type ReadApptFieldsResponse =
+  | { ok: true; open: boolean; type: string; typeValue: string; duration: string; durationValue: string; time: string }
+  | { ok: false; error: string };
+export const isReadApptFieldsRequest = (m: unknown): m is ReadApptFieldsRequest =>
+  typeof m === 'object' && m !== null && (m as { type?: unknown }).type === 'READ_APPT_FIELDS';
 
 /** Side panel -> Eyefinity tab: press the Add Appointment dialog's Search button and report what it found (never picks anyone). */
 export interface ClickSearchRequest {

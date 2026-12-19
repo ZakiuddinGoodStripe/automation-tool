@@ -57,6 +57,8 @@ export interface ApplyOptions {
    * list from the diagnoses entered above, so it can lag a moment behind the field being enabled.
    */
   optionsWaitMs?: number;
+  /** Keys of drop-downs to set even when they hold another, non-empty value (a default the page chose itself). */
+  overwrite?: string[];
   /** Called with each field's result as soon as it is known, so progress can be shown field by field. */
   onResult?: (result: FieldResult) => void;
   /** Called with the field's selector after its value changed, e.g. so a widget wrapped around it can redraw. */
@@ -365,7 +367,7 @@ export async function applyWrites(
         record({ ...base, status: 'unchanged', value: option.text.trim() });
         continue;
       }
-      if (!isPlaceholder(current) && !field.overwriteDefault) {
+      if (!isPlaceholder(current) && !field.overwriteDefault && !options.overwrite?.includes(key)) {
         record({ ...base, status: 'kept', value: current?.text.trim() ?? '' });
         continue;
       }

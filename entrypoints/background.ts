@@ -16,7 +16,7 @@ import { CALENDAR_AFTER_SIGN_IN_MS, calendarAfterSignIn } from '../src/login/cal
 import { isAllowedWebappOrigin } from '../src/webappOrigin';
 import { acceptWebappTab, addWebappTab, connectViaWebapp, WEBAPP_TABS_KEY, type ConnectWebappDeps } from '../src/login/connectWebapp';
 import { linkSession, linkStatus, unlinkSession, type LinkDeps } from '../src/login/linkSession';
-import type { FetchAppointmentsResponse, ReadApptSlotResponse } from '../src/messages';
+import type { FetchAppointmentsResponse } from '../src/messages';
 import {
   isMarkRequestCancelledRequest,
   isReadEhrDayRequest,
@@ -137,9 +137,6 @@ const runner = createRunner(sendDeps, (watching, daysAhead) =>
       loadSettings,
       isSignedIn: async () => Boolean(await sendDeps.getToken()),
       findEyefinityTab,
-      dialogOpen: async (tabId) =>
-        Boolean(((await browser.tabs.sendMessage(tabId, { type: 'READ_APPT_SLOT' }).catch(() => undefined)) as ReadApptSlotResponse | undefined)?.open),
-      clearStrayDialog: (tabId) => runner.clearStrayDialog(tabId),
       readAppointments: async (tabId, from, to) =>
         (await browser.tabs.sendMessage(tabId, { type: 'FETCH_APPOINTMENTS', from, to })) as FetchAppointmentsResponse | undefined,
       send: (payload) => sendAppointments(payload, sendDeps),
@@ -480,7 +477,7 @@ export default defineBackground(() => {
 
     if (isReadEhrDayRequest(message)) {
       // From the web app: a provider's day for the booking clash check. Read-only, and never changes the operator's view:
-      // a calendar showing another provider (or an open dialog) is reported, not switched.
+      // the visits are read by data (an open dialog or another provider on screen does not matter), and the view is never switched.
       (async (): Promise<ReadEhrDayResponse> => {
         try {
           const tabs = await browser.tabs.query({ url: 'https://pm.eyefinity.com/*' });

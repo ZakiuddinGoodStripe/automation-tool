@@ -12,6 +12,7 @@ import {
   shownProvider,
   withProvider,
 } from '../src/appointments/appointments';
+import { readDayData } from '../src/calendar/readDay';
 import { dayShading, highlightStart, providerProblem, readOpenedTime, serverClash, slotStart, type DayArea } from '../src/calendar/openSlot';
 import { toEhrTime } from '../src/appointments/pendingRequests';
 import { createPageLock } from '../src/appointments/pageLock';
@@ -224,36 +225,42 @@ export default defineContentScript({
       });
     }
 
-    /** One provider's appointments on one day, without the patient lookups (quick). The week shown is put back after. */
-    async function readDay(date: string, provider: string, pick: boolean, whileDialogOpen = false) {
+    /**
+     * One provider's appointments on one day, without the patient lookups (quick). The visits are plain data and never need
+     * the screen (see readDayData): a dialog may be open, and another provider than the one shown can be read. Only the
+     * shading is read from the page, and the week the operator was viewing is put back after.
+     */
+    async function readDay(date: string, provider: string, pick: boolean) {
       const scheduler = (window as unknown as { scheduler?: SchedulerLike }).scheduler;
       if (!scheduler?.getEvents) throw new Error('The appointment calendar is not loaded. Open Appointments > Calendar and reload the page.');
-      // After Save the dialog can be left showing although the visit is saved, and the calendar is the truth. Reading events
-      // changes nothing, and without `pick` the Resource box is never touched (a wrong provider throws), so that read is safe.
-      if (modalOpen() && !(whileDialogOpen && !pick)) throw new Error('A dialog is open in Eyefinity. Close it first.');
-      await ensureProvider(provider, pick);
-      const day = parseDateKey(date);
-      if (!day) throw new Error('Choose a valid date.');
-      const result = await collectAppointments(fetchEvents, day, day, oneProviderId());
-      if (result.incompleteWeeks.length) {
-        throw new Error(result.error ? `Could not read Eyefinity's calendar: ${result.error}` : 'The calendar did not finish loading that week. Try again.');
-      }
-      // The day's shading is read from the page, so that week must be on screen; the week the operator was viewing is put back after.
-      let areas: DayArea[] | null;
-      const state = scheduler.getState();
-      if (day >= state.min_date && day < state.max_date) {
-        areas = readAreas(date);
-      } else {
-        try {
-          scheduler.setCurrentView(day, 'week');
-          await waitForSettle({ busy: () => inFlight > 0, count: () => scheduler.getEvents().length, sleep, now: () => Date.now() });
-          areas = readAreas(date);
-        } finally {
-          scheduler.setCurrentView(state.date, state.mode);
-        }
-      }
-      // How the calendar shades that day (open, exception, closed). Null when it drew no areas (then nothing is judged by them).
-      return { appointments: result.appointments.filter((a) => a.date === date), areas: areas && areas.length ? dayShading(areas) : null };
+      return readDayData(
+        {
+          dialogOpen: modalOpen,
+          shownNames: readResource,
+          options: () => [...(resourceBox()?.options ?? [])].map((o) => ({ value: o.value, text: o.text })),
+          shownId: shownResourceId,
+          pickProvider: (p) => ensureProvider(p, true),
+          fetchEvents,
+          weekOnScreen: (day) => {
+            const state = scheduler.getState();
+            return day >= state.min_date && day < state.max_date;
+          },
+          readAreas,
+          readAreasAfterWeekSwitch: async (day, d) => {
+            const state = scheduler.getState();
+            try {
+              scheduler.setCurrentView(day, 'week');
+              await waitForSettle({ busy: () => inFlight > 0, count: () => scheduler.getEvents().length, sleep, now: () => Date.now() });
+              return readAreas(d);
+            } finally {
+              scheduler.setCurrentView(state.date, state.mode);
+            }
+          },
+        },
+        date,
+        provider,
+        pick,
+      );
     }
 
     /** What ChartFill relies on in the calendar page, so a changed Eyefinity shows up front instead of in a half-done fill. */
@@ -410,7 +417,7 @@ export default defineContentScript({
           replySearch({ requestId, ok: true });
         } else if (parsed.op === 'readDay' && parsed.day) {
           const d = parsed.day;
-          replySearch({ requestId, ok: true, ...(await pageLock(() => readDay(d.date, d.provider, d.switchProvider, d.whileDialogOpen))) });
+          replySearch({ requestId, ok: true, ...(await pageLock(() => readDay(d.date, d.provider, d.switchProvider))) });
         } else if (parsed.op === 'findVisit' && parsed.find) {
           const f = parsed.find;
           const from = parseDateKey(f.from);

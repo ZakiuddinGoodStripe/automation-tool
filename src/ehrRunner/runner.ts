@@ -9,6 +9,7 @@ import type {
   OpenSlotResponse,
   OpenVisitResponse,
   PressSaveResponse,
+  ReadApptFieldsResponse,
   ReadApptSlotResponse,
   ReadDayResponse,
   SelectPatientRowResponse,
@@ -53,6 +54,10 @@ const RETRY_WAITS = [60_000, 120_000, 300_000];
 // The wait before the one extra calendar sync after a first "page not answering".
 const SYNC_RETRY_MS = 30_000;
 const SYNC_DAYS_AHEAD = DAYS_AHEAD;
+// At most this many times a booking whose form never saved is closed and booked again without a person.
+const MAX_REBOOKS = 2;
+const FORM_SETTLE_STEP_MS = 300;
+const FORM_SETTLE_MAX_MS = 3000;
 const SAVE_READ_WAITS = [1000, 1500, 2000, 2500, 3000, 4000, 5000];
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -98,13 +103,14 @@ const snapshotOf = (r: PendingRequest): NonNullable<Stage['request']> => ({
   patient: { firstName: r.patient.firstName, lastName: r.patient.lastName, existingPatientId: r.patient.existingPatientId },
   appointment: { ...r.appointment },
 });
-const filledStage = (r: PendingRequest, before: string[], adopt?: string): Stage => ({
+const filledStage = (r: PendingRequest, before: string[], adopt?: string, rebooks?: number): Stage => ({
   before,
   step: 'filled',
   at: Date.now(),
   slot: { ...r.appointment },
   request: snapshotOf(r),
   ...(adopt ? { adopt } : {}),
+  ...(rebooks ? { rebooks } : {}),
 });
 
 /** Which of the form's own fields did not take what the request wants. Save is never pressed over one: a wrong time, length or type would be booked. */
@@ -117,12 +123,30 @@ function unsetField(r: PendingRequest, report: FillReport): string {
   }
   for (const [key, title] of [['appointment.type', 'Service type'], ['appointment.duration', 'Duration'], ['appointment.startTime', 'Time']] as const) {
     const res = report.results.find((x) => x.key === key);
-    if (res ? ['invalid', 'notFound', 'kept'].includes(res.status) : report.notBound.includes(key)) {
+    // 'kept' Service type / Duration: Eyefinity's own default may be showing; the live form is checked (and fixed) next.
+    const bad = key === 'appointment.startTime' ? ['invalid', 'notFound', 'kept'] : ['invalid', 'notFound'];
+    if (res ? bad.includes(res.status) : report.notBound.includes(key)) {
       return `${title} was not set: ${want[key]} was wanted, and Eyefinity shows ${res?.value || 'nothing'}. ${after}`;
     }
   }
   return '';
 }
+
+type FormNow = { type: string; typeValue: string; duration: string; durationValue: string; time: string };
+const normText = (s: string) => s.replace(/\s+/g, ' ').trim().toLowerCase();
+/** Which of Service type, Duration and Time show something other than the booking wants (the three that decide what is booked). */
+function formDiffs(r: PendingRequest, now: FormNow): { key: 'appointment.type' | 'appointment.duration' | 'appointment.startTime'; title: string; want: string; shown: string }[] {
+  const want = toFormValues(r);
+  const shown = { 'appointment.type': [now.type, now.typeValue], 'appointment.duration': [now.duration, now.durationValue], 'appointment.startTime': [now.time] } as const;
+  const out: ReturnType<typeof formDiffs> = [];
+  for (const [key, title] of [['appointment.type', 'Service type'], ['appointment.duration', 'Duration'], ['appointment.startTime', 'Time']] as const) {
+    const w = want[key];
+    if (typeof w !== 'string') continue;
+    if (!shown[key].some((v) => normText(v) === normText(w))) out.push({ key, title, want: w, shown: shown[key][0] ?? '' });
+  }
+  return out;
+}
+const sameForm = (a: FormNow, b: FormNow) => a.type === b.type && a.typeValue === b.typeValue && a.duration === b.duration && a.durationValue === b.durationValue && a.time === b.time;
 
 /** The open Eyefinity tab, brought to the front: a tab in the background has its timers slowed down. */
 /** An Eyefinity tab, counting one still loading its first page (its `url` is empty until then, only `pendingUrl` is set). */
@@ -342,6 +366,50 @@ export function createRunner(deps: SendDeps, runSync: (watching: boolean, daysAh
     await setStage(r.id, null);
   }
 
+  /** What the open form's Service type, Duration and Time show now. Stops (nothing saved) when the form cannot be read. */
+  async function readForm(tabId: number): Promise<FormNow> {
+    const res = (await browser.tabs.sendMessage(tabId, { type: 'READ_APPT_FIELDS' })) as ReadApptFieldsResponse | undefined;
+    if (!res) throw stop('error', 'Reload the Eyefinity page (F5), then press Try again. Nothing was saved.');
+    if (!res.ok) throw stop('error', `Could not read the appointment form before saving: ${res.error} Nothing was saved. Press Try again.`);
+    return res;
+  }
+
+  /** Stops, without Save, when a field shows something else than the booking wants. */
+  async function checkForm(tabId: number, r: PendingRequest, now?: FormNow) {
+    const bad = formDiffs(r, now ?? (await readForm(tabId)))[0];
+    if (bad) throw stop('error', `${bad.title} shows ${bad.shown || 'nothing'}, not ${bad.want}, so Save was not pressed. Nothing was saved. Press Try again.`);
+  }
+
+  /**
+   * After the fill, Eyefinity changes some fields by itself a moment later (a Service type brings its own default Duration).
+   * Waits until two reads 300 ms apart agree (at most 3 s), sets Service type and Duration again when they differ (those
+   * two only: Duration after a Service type change is Eyefinity's default, not the operator's; the Time comes from the
+   * slot and is never overwritten), and stops when any of the three still differs.
+   */
+  async function settleForm(tabId: number, r: PendingRequest, captureId: string) {
+    const settled = async (): Promise<FormNow> => {
+      let prev = await readForm(tabId);
+      const end = Date.now() + FORM_SETTLE_MAX_MS;
+      for (;;) {
+        await sleep(FORM_SETTLE_STEP_MS);
+        const cur = await readForm(tabId);
+        if (sameForm(prev, cur) || Date.now() >= end) return cur;
+        prev = cur;
+      }
+    };
+    const want = toFormValues(r);
+    let now = await settled();
+    for (const [key, title] of [['appointment.type', 'Service type'], ['appointment.duration', 'Duration']] as const) {
+      if (!formDiffs(r, now).some((d) => d.key === key)) continue;
+      await step(r.id, `Setting ${title} again…`);
+      const again = (await browser.tabs.sendMessage(tabId, { type: 'APPLY_FILL', response: { captureId, values: { [key]: want[key]! } }, overwrite: [key] })) as ApplyFillResponse | undefined;
+      if (!again) throw stop('error', 'Reload the Eyefinity page (F5), then press Try again. Nothing was saved.');
+      if (!again.ok) throw stop('error', again.error);
+      now = await settled();
+    }
+    await checkForm(tabId, r, now);
+  }
+
   /**
    * The appointment form is complete: tick the Confirmation Status, press Eyefinity's Save once, then find the saved
    * visit on the calendar and report its id. Save is never pressed again from here: if the visit does not show up, the
@@ -353,12 +421,17 @@ export function createRunner(deps: SendDeps, runSync: (watching: boolean, daysAh
     await step(r.id, `Setting ${label}…`);
     const conf = (await browser.tabs.sendMessage(tabId, { type: 'SET_CONFIRMATION', label })) as SetConfirmationResponse;
     if (!conf.ok) throw stop('error', `${verified}Filled. ${conf.error} Then click Save in Eyefinity and press Confirm it's saved.`);
+    // Last look right before Save: what the form shows is what gets booked.
+    await checkForm(tabId, r);
     await step(r.id, 'Saving in Eyefinity…');
     const saved = (await browser.tabs.sendMessage(tabId, { type: 'PRESS_SAVE', form: 'appointment' })) as PressSaveResponse;
     // Save never clicked, or a warning is waiting for a person: nothing is saved yet. Any other failure may still have saved
     // the visit (Eyefinity can leave its dialog showing), so the calendar decides.
     if (!saved.ok && (!saved.pressed || saved.blocked)) throw stop('error', `${saved.error} Then press Confirm it's saved.`);
-    const before = (await stageOf(r.id))?.before;
+    // Eyefinity may have taken the Save (or the outcome is unknown): remember it, so the visit is never booked again by itself.
+    const stageNow = await stageOf(r.id);
+    if (stageNow) await setStage(r.id, { ...stageNow, savedAt: Date.now() });
+    const before = stageNow?.before;
     const matcher = (day: Parameters<typeof findSavedAppointment>[0]) => {
       const found = findSavedAppointment(day, r, before);
       return found.ok || found.reason === 'ambiguous' ? found : undefined;
@@ -444,6 +517,38 @@ export function createRunner(deps: SendDeps, runSync: (watching: boolean, daysAh
   }
 
   /**
+   * ChartFill's own form was filled but nothing is on the calendar (which was really read, and shows no new visit for the
+   * patient): close the leftover form (only when it is this booking's own slot), step the stage back so the slot is opened
+   * again, and fill from the start. At most MAX_REBOOKS times per booking. Returns false when it must not (the caller then
+   * stops for a person): a visit adopted from the calendar, a form for another slot, one that will not close, or the count used up.
+   */
+  async function rebook(r: PendingRequest, tabId: number, stage: Stage, dialog: ReadApptSlotResponse | null, opts: Parameters<typeof fill>[1]): Promise<boolean> {
+    const used = stage.rebooks ?? 0;
+    if (stage.adopt || used >= MAX_REBOOKS) return false;
+    const filled = asFilled(r, stage);
+    if (dialog?.open) {
+      if (dialogSlotProblem(dialog, filled.appointment)) return false;
+      await step(r.id, 'Nothing was saved. Closing the form…');
+      const closed = (await browser.tabs.sendMessage(tabId, { type: 'CLOSE_APPT_DIALOG' })) as CloseApptDialogResponse | undefined;
+      if (!closed?.ok) return false;
+    }
+    // A new patient was saved already: 'patient' keeps a second + Patient form from being opened.
+    const step2: Stage['step'] = r.patient.details && !r.patient.existingPatientId ? 'patient' : 'opened';
+    await setStage(r.id, { before: stage.before, step: step2, at: Date.now(), slot: { ...r.appointment }, rebooks: used + 1 });
+    await step(r.id, 'Nothing was saved. Booking it again…');
+    await fill(r, opts);
+    return true;
+  }
+
+  const notSavedStop = (r: PendingRequest, rebooks: number) =>
+    stop(
+      'refill',
+      rebooks >= MAX_REBOOKS
+        ? `ChartFill booked this ${rebooks + 1} times and Eyefinity did not save it. Nothing is on ${r.appointment.provider}'s calendar for ${dayLabel(r.appointment.date)}. Press Try again to start over, or book it in Eyefinity yourself.`
+        : `Nothing is on ${r.appointment.provider}'s calendar for ${dayLabel(r.appointment.date)}, and ChartFill could not close the form by itself. Close it in Eyefinity, then press Try again.`,
+    );
+
+  /**
    * A booking to put into the EHR. Each run looks at the page and does the next step: finds the visit already saved
    * (and reports its id), or opens the slot, searches, opens and fills the new-patient form, picks the one exact match,
    * fills the appointment, sets its Confirmation Status and presses Eyefinity's own Save (the patient form's too), then
@@ -481,10 +586,15 @@ export function createRunner(deps: SendDeps, runSync: (watching: boolean, daysAh
       if (saved.reason === 'ambiguous') {
         throw stop('error', `Two new visits for ${name} on ${dayLabel(filled.appointment.date)}. Delete the duplicate in Eyefinity, then try again.`);
       }
-      throw stop(
-        'refill',
-        `Not on ${filled.appointment.provider}'s calendar yet, and the appointment form is still open. Click Save in Eyefinity yourself, then press Confirm it's saved. Not saved and you want ChartFill to fill it again? Fill again.`,
-      );
+      // Eyefinity took a Save (or its outcome is unknown) and can leave its form showing after saving: the visit may show on
+      // the calendar late, so it is never booked again by itself. Closing ChartFill's own form unsaves nothing.
+      if (stage.savedAt) {
+        if (!dialogSlotProblem(apptOpen, filled.appointment)) await closeLeftoverDialog(tabId);
+        throw stop('info', 'Eyefinity accepted the save, but the visit is not on the calendar yet. Press Try again in a minute; ChartFill checks the calendar first.');
+      }
+      // The calendar was read and shows no new visit, and no Save was ever accepted: close this form and book again.
+      if (await rebook(r, tabId, stage, apptOpen, opts)) return;
+      throw notSavedStop(filled, stage?.rebooks ?? 0);
     }
     // No patient or appointment form open: the visit is either saved already, or the slot has not been opened yet.
     if (!captured.ok || (captured.request.formType !== 'newPatientForm' && captured.request.formType !== 'newAppointmentForm') || (apptOpen && !apptOpen.open)) {
@@ -507,13 +617,16 @@ export function createRunner(deps: SendDeps, runSync: (watching: boolean, daysAh
       }
       // Filled before, yet nothing saved: never open a second slot on its own (that is how double bookings start).
       if (stage?.step === 'filled') {
-        throw stop(
-          'refill',
-          `Not on ${filled.appointment.provider}'s calendar for ${dayLabel(filled.appointment.date)}. Saved at another time? Move it to ${toEhrTime(filled.appointment.startTime)}, then Confirm it's saved. Not saved? Fill again.`,
-        );
+        // Eyefinity took a Save and closed the form: the visit may show on the calendar late, so it is never booked again by itself.
+        if (stage.savedAt) {
+          throw stop('info', 'Eyefinity accepted the save, but the visit is not on the calendar yet. Press Try again in a minute; ChartFill checks the calendar first.');
+        }
+        // The calendar was read and shows no new visit: nothing was saved, so book again (a few times at most).
+        if (await rebook(r, tabId, stage, null, opts)) return;
+        throw notSavedStop(filled, stage.rebooks ?? 0);
       }
       // Not saved: note the patient's visits that day, then open the slot the way the operator would (nothing is saved).
-      await setStage(r.id, { before: stage?.before ?? patientVisitIds(day, r), step: stage?.step === 'patient' ? 'patient' : 'opened', at: Date.now(), slot: { ...r.appointment } });
+      await setStage(r.id, { before: stage?.before ?? patientVisitIds(day, r), step: stage?.step === 'patient' ? 'patient' : 'opened', at: Date.now(), slot: { ...r.appointment }, ...(stage?.rebooks ? { rebooks: stage.rebooks } : {}) });
       await step(r.id, `Opening ${toEhrTime(r.appointment.startTime)} slot…`);
       const opened = (await browser.tabs.sendMessage(tabId, {
         type: 'OPEN_SLOT',
@@ -542,7 +655,7 @@ export function createRunner(deps: SendDeps, runSync: (watching: boolean, daysAh
       })) as ApplyFillResponse;
       if (!filled.ok) throw stop('error', filled.error);
       await save({ reports: { ...state.reports, [r.id]: filled.report } });
-      await setStage(r.id, { before: await visitsBefore(r, tabId), step: 'patient', at: Date.now(), slot: { ...r.appointment } });
+      await setStage(r.id, { before: await visitsBefore(r, tabId), step: 'patient', at: Date.now(), slot: { ...r.appointment }, ...(stage?.rebooks ? { rebooks: stage.rebooks } : {}) });
       await step(r.id, 'Saving the new patient…');
       const savedPatient = (await browser.tabs.sendMessage(tabId, { type: 'PRESS_SAVE', form: 'patient' })) as PressSaveResponse;
       if (savedPatient.ok) return await fill(r, { afterPatient: true });
@@ -618,11 +731,12 @@ export function createRunner(deps: SendDeps, runSync: (watching: boolean, daysAh
       if (!searched.ok) throw stop('error', searched.error);
     }
     if (!waiting) {
-      await setStage(r.id, filledStage(r, await visitsBefore(r, tabId)));
+      await setStage(r.id, filledStage(r, await visitsBefore(r, tabId), undefined, (await stageOf(r.id))?.rebooks));
       // A field that did not take its value is never saved over. The stage is already 'filled', so the visit the operator
       // saves by hand is found, and no second slot is opened.
       const unset = unsetField(r, applied.report);
       if (unset) throw stop('error', unset);
+      await settleForm(tabId, r, captured.request.captureId);
       return await saveVisit(tabId, r, verified);
     }
     throw stop(

@@ -13,8 +13,6 @@ function make(over: Partial<CalendarSyncDeps> = {}) {
     loadSettings: async () => ({ ...DEFAULT_SETTINGS, appointmentsUrl: 'https://svc.example' }),
     isSignedIn: async () => true,
     findEyefinityTab: async () => ({ id: 7 }),
-    dialogOpen: async () => false,
-    clearStrayDialog: async () => false,
     readAppointments,
     send,
     now: () => NOW,
@@ -39,38 +37,14 @@ describe('runCalendarSync', () => {
     expect(send).not.toHaveBeenCalled();
   });
 
-  it('skips without reading while a booking dialog is open in Eyefinity', async () => {
+  it('syncs while a booking dialog is open in Eyefinity: the read is a data fetch and never touches the dialog', async () => {
+    // A page whose dialog is open (older deps still carried a dialog check; it is not consulted any more).
     const dialogOpen = vi.fn(async () => true);
-    const { deps, send, readAppointments } = make({ dialogOpen });
-    expect(await runCalendarSync(deps, false)).toEqual({ kind: 'skipped', reason: 'A booking dialog is open in Eyefinity.' });
-    expect(dialogOpen).toHaveBeenCalledWith(7);
-    expect(readAppointments).not.toHaveBeenCalled();
-    expect(send).not.toHaveBeenCalled();
-  });
-
-  it('closes a stray dialog the runner can account for, then reads', async () => {
-    const clearStrayDialog = vi.fn(async () => true);
-    const { deps, send, readAppointments } = make({ dialogOpen: async () => true, clearStrayDialog });
+    const { deps, send, readAppointments } = make({ dialogOpen, clearStrayDialog: async () => false } as never);
     expect(await runCalendarSync(deps, false)).toEqual({ kind: 'sent' });
-    expect(clearStrayDialog).toHaveBeenCalledWith(7);
+    expect(dialogOpen).not.toHaveBeenCalled();
     expect(readAppointments).toHaveBeenCalledTimes(1);
     expect(send).toHaveBeenCalledTimes(1);
-  });
-
-  it('still skips when the open dialog is not cleared', async () => {
-    const clearStrayDialog = vi.fn(async () => false);
-    const { deps, send, readAppointments } = make({ dialogOpen: async () => true, clearStrayDialog });
-    expect(await runCalendarSync(deps, false)).toEqual({ kind: 'skipped', reason: 'A booking dialog is open in Eyefinity.' });
-    expect(clearStrayDialog).toHaveBeenCalledWith(7);
-    expect(readAppointments).not.toHaveBeenCalled();
-    expect(send).not.toHaveBeenCalled();
-  });
-
-  it('does not ask to clear anything when no dialog is open', async () => {
-    const clearStrayDialog = vi.fn(async () => true);
-    const { deps } = make({ clearStrayDialog });
-    await runCalendarSync(deps, false);
-    expect(clearStrayDialog).not.toHaveBeenCalled();
   });
 
   it('syncs when no dialog is open, whatever half-done bookings were left behind', async () => {
@@ -159,16 +133,15 @@ describe('runCalendarSync, wide (today..+60)', () => {
     expect(send).toHaveBeenCalledWith(expect.objectContaining({ from: '2026-11-30', to: '2027-01-29', provider: 'Dr P', appointments: [appt] }));
   });
 
-  it('only ever reads data: no message other than FETCH_APPOINTMENTS and the dialog check goes to the page', async () => {
+  it('only ever reads data: no message other than FETCH_APPOINTMENTS goes to the page', async () => {
     const messages: string[] = [];
     vi.stubGlobal('browser', { tabs: { sendMessage: async (_id: number, m: { type: string }) => (messages.push(m.type), { ok: true, appointments: [], incompleteWeeks: [] }) } });
     const { deps } = make({
-      dialogOpen: async (id) => ((await browser.tabs.sendMessage(id, { type: 'READ_APPT_SLOT' })), false),
       readAppointments: async (id, from, to) => (await browser.tabs.sendMessage(id, { type: 'FETCH_APPOINTMENTS', from, to })) as never,
     });
     await runCalendarSync(deps, false, 60);
     vi.unstubAllGlobals();
-    expect(messages).toEqual(['READ_APPT_SLOT', 'FETCH_APPOINTMENTS']);
+    expect(messages).toEqual(['FETCH_APPOINTMENTS']);
   });
 
   it('does not send when any week failed to load', async () => {
@@ -177,13 +150,12 @@ describe('runCalendarSync, wide (today..+60)', () => {
     expect(send).not.toHaveBeenCalled();
   });
 
-  it('skips like the 5-minute sync: new-patient form, no server, signed out, no tab, dialog open', async () => {
+  it('skips like the 5-minute sync: new-patient form, no server, signed out, no tab', async () => {
     for (const [over, watching, reason] of [
       [{}, true, 'A new patient form is open.'],
       [{ loadSettings: async () => ({ ...DEFAULT_SETTINGS, appointmentsUrl: '' }) }, false, 'No server set.'],
       [{ isSignedIn: async () => false }, false, 'Not signed in.'],
       [{ findEyefinityTab: async () => null }, false, 'Eyefinity is not open.'],
-      [{ dialogOpen: async () => true }, false, 'A booking dialog is open in Eyefinity.'],
     ] as const) {
       const { deps, send, readAppointments } = make(over);
       expect(await runCalendarSync(deps, watching, 60)).toEqual({ kind: 'skipped', reason });

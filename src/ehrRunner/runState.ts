@@ -50,6 +50,10 @@ export type Stage = {
   slot?: StageSlot;
   request?: { id: string; patient: { firstName: string; lastName: string; existingPatientId?: string }; appointment: StageSlot };
   adopt?: string;
+  /** How many times ChartFill closed this booking's unsaved form and booked it again by itself. */
+  rebooks?: number;
+  /** When Save was pressed and Eyefinity may have taken it (it closed the form, or the outcome is unknown). Such a visit may show on the calendar late, so it is never booked again by itself. */
+  savedAt?: number;
 };
 export const STAGES_KEY = 'chartfill.pendingStages';
 /** Each stage's `request` (it names the patient), kept apart in storage.session: memory only, gone when the browser closes. */

@@ -23,6 +23,7 @@ import {
   isFindVisitRequest,
   isCheckCalendarRequest,
   isReadApptSlotRequest,
+  isReadApptFieldsRequest,
   isClickSearchRequest,
   isSelectPatientRowRequest,
   isEhrStatusRequest,
@@ -246,6 +247,24 @@ export default defineContentScript({
         return undefined;
       }
 
+      // What the open dialog's Service type, Duration and Time show right now (read-only).
+      if (isReadApptFieldsRequest(message)) {
+        const modal = document.querySelector<HTMLElement>('#addApptModal');
+        const open = !!modal && modal.classList.contains('show') && getComputedStyle(modal).display !== 'none';
+        const pick = (sel: string) => {
+          const o = document.querySelector<HTMLSelectElement>(`#addApptModal ${sel}`)?.selectedOptions[0];
+          return { text: (o?.text ?? '').replace(/\s+/g, ' ').trim(), value: o?.value ?? '' };
+        };
+        const type = pick('select#serviceTypes');
+        const duration = pick('select#appointmentDuration');
+        sendResponse(
+          open
+            ? { ok: true, open, type: type.text, typeValue: type.value, duration: duration.text, durationValue: duration.value, time: document.querySelector<HTMLInputElement>('#addApptModal #appointmentTime')?.value ?? '' }
+            : { ok: false, error: 'The appointment form is not open.' },
+        );
+        return undefined;
+      }
+
       // Clicks the single result row (the panel has already checked name and birth date), then waits for Eyefinity to
       // unlock the Service type, which is how the dialog shows a patient has been chosen.
       if (isSelectPatientRowRequest(message)) {
@@ -433,7 +452,7 @@ export default defineContentScript({
           return undefined;
         }
         // Filling waits for fields the page enables step by step, so it answers asynchronously.
-        applyWrites(document, plan.writes, { onChanged: refreshWidget })
+        applyWrites(document, plan.writes, { onChanged: refreshWidget, overwrite: message.overwrite })
           .then(({ results }) => {
             respond({
               ok: true,

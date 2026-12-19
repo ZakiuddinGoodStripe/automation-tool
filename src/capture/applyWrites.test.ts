@@ -100,6 +100,16 @@ describe('applyWrites', () => {
     expect(undo).toEqual([]);
   });
 
+  it('overwrites a drop-down that holds another value only when its key is listed in `overwrite`', async () => {
+    const doc = docFromHtml(html);
+    (doc.getElementById('selSet') as HTMLSelectElement).value = '2';
+    const kept = await applyWrites(doc, [write('selSet', '#selSet', 'Yes', { elementType: 'select' })]);
+    expect(kept.results[0]?.status).toBe('kept');
+    const { results } = await applyWrites(doc, [write('selSet', '#selSet', 'Yes', { elementType: 'select' })], { overwrite: ['selSet'] });
+    expect(results[0]).toMatchObject({ status: 'filled', value: 'Yes' });
+    expect((doc.getElementById('selSet') as HTMLSelectElement).value).toBe('1');
+  });
+
   it('reports unchanged, invalid and notFound without writing (a radio value no radio carries is invalid)', async () => {
     const doc = docFromHtml(html);
     const { results } = await applyWrites(doc, [

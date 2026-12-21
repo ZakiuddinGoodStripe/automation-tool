@@ -65,6 +65,11 @@ describe('mapping', () => {
     expect(none.ehrResourceId).toBeUndefined();
     expect(none.ehrProvider).toBeUndefined();
   });
+  it('sends Eyefinity\'s Confirmation Status only when the calendar event carries it', () => {
+    expect(toCheckIn(appt({ confirmed: true }), 'Cash').ehrConfirmed).toBe(true);
+    expect(toCheckIn(appt({ confirmed: false }), 'Cash').ehrConfirmed).toBe(false);
+    expect(toCheckIn(appt(), 'Cash').ehrConfirmed).toBeUndefined();
+  });
   it('sends insurance and note only when present', () => {
     const none = toCheckIn(appt({ medicalInsurance: 'No Insurance Selected', visionInsurance: null, note: null }), 'Cash');
     expect(none.visionInsurance).toBeUndefined();

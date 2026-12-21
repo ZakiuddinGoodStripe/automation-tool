@@ -71,6 +71,8 @@ export interface CheckInPayload {
   ehrResourceId?: string;
   /** The provider's name in the calendar's Resource box; omitted when unknown. */
   ehrProvider?: string;
+  /** Eyefinity's Confirmation Status (true = Confirmed); omitted when the calendar event does not carry it. */
+  ehrConfirmed?: boolean;
   endTime: string;
   appointmentType: string;
   visionInsurance?: string;
@@ -113,6 +115,7 @@ export function toCheckIn(a: Appointment, paymentMode: string): CheckInPayload {
     externalPatientId: a.patientId === null ? undefined : String(a.patientId).slice(0, 50),
     ehrResourceId: a.resourceId?.slice(0, 50) || undefined,
     ehrProvider: a.provider?.slice(0, 100) || undefined,
+    ehrConfirmed: a.confirmed,
     endTime: a.endTime.slice(0, 10),
     appointmentType: a.appointmentType.slice(0, 100),
     visionInsurance: a.visionInsurance?.slice(0, 100) || undefined,

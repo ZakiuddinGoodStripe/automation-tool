@@ -48,7 +48,7 @@ async function apply(deps: PatientUpdateDeps, u: PatientUpdate, tabId: number): 
   // A lost reply (the page moved on) is settled by reading the chart again, like any other.
   const saved = await deps.save(tabId, plan.values).catch(() => ({ ok: false, pressed: true, error: undefined }));
   if (!saved.ok && !saved.pressed) return needs(saved.error ?? 'Could not fill the chart.');
-  await deps.sleep(4000); // let the save reach Eyefinity before the page is reloaded
+  await deps.sleep(6000); // let the save reach Eyefinity before the page is reloaded
   await deps.reloadTab(tabId);
   const after = await loadedChart(deps, tabId, 30_000);
   if (after && planUpdate(after, u).kind === 'already') return { status: 'done' };

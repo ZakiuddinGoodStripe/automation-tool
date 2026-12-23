@@ -128,7 +128,18 @@ export function planUpdate(chart: Chart, u: PatientUpdate): Plan {
   return { kind: 'write', values };
 }
 
-/** Types the values into the chart. Nothing is saved here. */
+/**
+ * The chart's Save button once it can be clicked, or why it cannot. `isShown` is the page's own visibility test.
+ */
+export function saveButton(doc: Document, isShown: (el: HTMLElement) => boolean): HTMLButtonElement | string {
+  const all = [...doc.querySelectorAll<HTMLButtonElement>('#btnSave')];
+  if (!all.length) return "Eyefinity's Save button is not on the chart.";
+  const visible = all.filter(isShown);
+  if (!visible.length) return "Eyefinity's Save button is hidden.";
+  return visible.find((b) => !b.disabled && !b.classList.contains('disabled')) ?? "Eyefinity's Save button stayed greyed out.";
+}
+
+/** Types the values into the chart at a person's pace, so the page keeps up with them. Nothing is saved here. */
 export async function writeChart(doc: Document, values: [ChartKey, string][], sleep: (ms: number) => Promise<void>): Promise<void> {
   const win = doc.defaultView!;
   const fire = (node: Element, type: string) => node.dispatchEvent(new win.Event(type, { bubbles: true }));
@@ -136,13 +147,22 @@ export async function writeChart(doc: Document, values: [ChartKey, string][], sl
     const input = el<HTMLInputElement>(doc, FIELD_ID[key]);
     if (!input || input.disabled || input.readOnly) throw new Error(`Eyefinity's ${key} box cannot be typed in.`);
     if (input.value === value) continue;
+    await sleep(700); // a look at the next box
     input.focus();
-    input.value = value;
-    fire(input, 'input');
+    input.value = '';
+    for (const char of value) {
+      fire(input, 'keydown');
+      input.value += char;
+      fire(input, 'input');
+      fire(input, 'keyup');
+      await sleep(90);
+    }
+    // The page's own formatting may have changed it on the way.
+    if (input.value !== value) input.value = value;
     fire(input, 'change');
     input.blur();
     const flag = BAD_FLAG[key] ? el<HTMLInputElement>(doc, BAD_FLAG[key]!) : null;
     if (flag?.checked) flag.click();
-    if (key === 'zip') await sleep(1500);
+    if (key === 'zip') await sleep(2500); // Eyefinity looks the ZIP up
   }
 }

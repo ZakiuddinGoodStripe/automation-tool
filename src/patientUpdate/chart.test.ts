@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { describe, expect, it } from 'vitest';
-import { planUpdate, readChart, writeChart, type Chart, type PatientUpdate } from './chart';
+import { planUpdate, readChart, saveButton, writeChart, type Chart, type PatientUpdate } from './chart';
 
 const box = (name: string, value: string) => `<input id="patientDemographicsControl_${name}" value="${value}">`;
 function page(values: Partial<Record<string, string>> = {}, race = 'White') {
@@ -57,6 +57,17 @@ describe('the chart page', () => {
     page({ firstName: '' });
     expect(readChart(document)).toBeNull();
     expect(page({}, '').emptyRequired).toEqual(['Race']);
+  });
+
+  it('finds Save only when it can be clicked, and says why not', () => {
+    const shownAll = () => true;
+    document.body.innerHTML = '';
+    expect(saveButton(document, shownAll)).toBe("Eyefinity's Save button is not on the chart.");
+    document.body.innerHTML = '<button id="btnSave" disabled>Save</button>';
+    expect(saveButton(document, shownAll)).toBe("Eyefinity's Save button stayed greyed out.");
+    expect(saveButton(document, () => false)).toBe("Eyefinity's Save button is hidden.");
+    (document.getElementById('btnSave') as HTMLButtonElement).disabled = false;
+    expect(saveButton(document, shownAll)).toBe(document.getElementById('btnSave'));
   });
 
   it('types the value, tells the page, and clears the bad-phone tick', async () => {

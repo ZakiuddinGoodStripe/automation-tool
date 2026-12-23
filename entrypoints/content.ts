@@ -10,7 +10,7 @@ import { planWriteBack } from '../src/capture/planWriteBack';
 import { applyWrites } from '../src/capture/applyWrites';
 import type { CapturedField, FieldRequest } from '../src/capture/types';
 import { prepareExam } from '../src/forms/examRows';
-import { readChart, writeChart } from '../src/patientUpdate/chart';
+import { readChart, saveButton, writeChart } from '../src/patientUpdate/chart';
 import { pickableRow, readResultRows } from '../src/patientSearch/pickRow';
 import {
   isApplyFillRequest,
@@ -160,9 +160,16 @@ export default defineContentScript({
         void (async (): Promise<SaveChartResponse> => {
           let pressed = false;
           try {
-            const save = document.querySelector<HTMLButtonElement>('#btnSave');
-            if (!save || !shown(save) || save.disabled) return { ok: false, pressed, error: "Could not find Eyefinity's Save button on the chart." };
+            await sleep(1500); // the page finishes setting itself up after the patient appears
             await writeChart(document, message.values, sleep);
+            // Looked for after typing: the page may only enable Save once something has changed.
+            let save = saveButton(document, shown);
+            for (let waited = 0; typeof save === 'string' && waited < 10_000; waited += 500) {
+              await sleep(500);
+              save = saveButton(document, shown);
+            }
+            if (typeof save === 'string') return { ok: false, pressed, error: save };
+            await sleep(1200);
             save.click();
             pressed = true;
             const end = Date.now() + 5000;

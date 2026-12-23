@@ -6,6 +6,15 @@ import type { PendingRequest } from './appointments/pendingRequests';
 import type { PatientHit, PatientQuery } from './patientSearch/patientSearch';
 import type { ShadedTime } from './calendar/openSlot';
 import type { ExamWritebackItem } from './api/examWriteback';
+import type { ChartKey } from './patientUpdate/chart';
+
+/** The existing patient's Demographics page: read it, or type changed values into it and press Save once. */
+export type ReadChartRequest = { type: 'READ_CHART' };
+export type SaveChartRequest = { type: 'SAVE_CHART'; values: [ChartKey, string][] };
+export type SaveChartResponse = { ok: boolean; pressed: boolean; error?: string };
+
+export const isReadChartRequest = (message: unknown): message is ReadChartRequest => (message as { type?: unknown } | null)?.type === 'READ_CHART';
+export const isSaveChartRequest = (message: unknown): message is SaveChartRequest => (message as { type?: unknown } | null)?.type === 'SAVE_CHART';
 
 export interface DetectFormRequest {
   type: 'DETECT_FORM';

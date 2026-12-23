@@ -1,5 +1,7 @@
 import { sendAppointments, signOut, testAppointmentsConnection, TOKEN_KEY, type FetchDeps, type SendDeps } from '../src/api/sendAppointments';
 import { listPendingRequests, markEhrConfirmation, markRequestCancelled, markRequestScheduled } from '../src/api/pendingRequests';
+import { listPatientUpdates, reportPatientUpdate } from '../src/api/patientUpdates';
+import { runPatientUpdates } from '../src/patientUpdate/runPatientUpdates';
 import { fetchExamForm, listExamWriteback, markExamSaved, undoExamSaved } from '../src/api/examWriteback';
 import { fillExam } from '../src/ehrRunner/examWriteback';
 import { forgetExamTab, readExamTabs, setExamTab } from '../src/ehrRunner/examTabs';
@@ -131,6 +133,29 @@ const SYNC_ALARM = 'calendar-sync';
 const SYNC_WIDE_ALARM = 'calendar-sync-wide';
 const SYNC_ON_LOAD_QUIET_MS = 2 * 60_000; // no extra sync when the last one worked this recently
 const SYNC_WAIT_MAX_MS = 90_000;
+const writePatients = () =>
+  runPatientUpdates({
+    list: () => listPatientUpdates(sendDeps),
+    report: (id, status, note) => reportPatientUpdate(id, status, note, sendDeps),
+    openTab: async (url) => (await browser.windows.create({ url, type: 'popup', width: 1280, height: 860, focused: false }))!.tabs![0]!.id!,
+    closeTab: (tabId) => browser.tabs.remove(tabId),
+    reloadTab: (tabId) => browser.tabs.reload(tabId),
+    tabUrl: async (tabId) => (await browser.tabs.get(tabId).catch(() => null))?.url,
+    readChart: (tabId) => browser.tabs.sendMessage(tabId, { type: 'READ_CHART' }),
+    save: (tabId, values) => browser.tabs.sendMessage(tabId, { type: 'SAVE_CHART', values }),
+    sleep: (ms) => new Promise<void>((r) => setTimeout(r, ms)),
+    now: () => Date.now(),
+  });
+
+/** Queues the writing only when something waits and Eyefinity is open and signed in. */
+async function patientUpdatesDue() {
+  if (!(await sendDeps.getToken())) return;
+  const tab = await findEyefinityTab();
+  const url = tab ? (await browser.tabs.get(tab.id)).url : undefined;
+  if (!url || new URL(url).pathname.toLowerCase().startsWith('/login')) return;
+  if ((await listPatientUpdates(sendDeps)).length) await runner.enqueuePatientUpdates();
+}
+
 const runner = createRunner(sendDeps, (watching, daysAhead) =>
   runCalendarSync(
     {
@@ -150,6 +175,7 @@ const runner = createRunner(sendDeps, (watching, daysAhead) =>
     watching,
     daysAhead,
   ),
+  writePatients,
 );
 
 // Tab ids of open web-app pages, reported by their page bridge (WEBAPP_TAB); Connect reloads one of them.
@@ -236,6 +262,7 @@ export default defineBackground(() => {
       void heal();
       void runner.renewHeldClaims();
       void runner.retryDue();
+      void patientUpdatesDue().catch(() => undefined); // the next minute asks again
     }
   });
 

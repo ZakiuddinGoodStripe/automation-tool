@@ -10,12 +10,16 @@ import { planWriteBack } from '../src/capture/planWriteBack';
 import { applyWrites } from '../src/capture/applyWrites';
 import type { CapturedField, FieldRequest } from '../src/capture/types';
 import { prepareExam } from '../src/forms/examRows';
+import { readChart, writeChart } from '../src/patientUpdate/chart';
 import { pickableRow, readResultRows } from '../src/patientSearch/pickRow';
 import {
   isApplyFillRequest,
   isPrepareExamRequest,
   isCaptureSchemaRequest,
   isDetectFormRequest,
+  isReadChartRequest,
+  isSaveChartRequest,
+  type SaveChartResponse,
   isClickNewPatientRequest,
   isFetchAppointmentsRequest,
   isOpenSlotRequest,
@@ -143,6 +147,39 @@ export default defineContentScript({
         const response: DetectFormResponse = { formType: detectFormType() };
         sendResponse(response);
         return undefined;
+      }
+
+      if (isReadChartRequest(message)) {
+        sendResponse(readChart(document));
+        return undefined;
+      }
+
+      // An existing patient's chart: types the changed values and presses its own Save, once. A "copy to dependents"
+      // question is always cancelled: only this patient changed.
+      if (isSaveChartRequest(message)) {
+        void (async (): Promise<SaveChartResponse> => {
+          let pressed = false;
+          try {
+            const save = document.querySelector<HTMLButtonElement>('#btnSave');
+            if (!save || !shown(save) || save.disabled) return { ok: false, pressed, error: "Could not find Eyefinity's Save button on the chart." };
+            await writeChart(document, message.values, sleep);
+            save.click();
+            pressed = true;
+            const end = Date.now() + 5000;
+            while (Date.now() < end) {
+              await sleep(250);
+              const cancel = document.querySelector<HTMLElement>('#btnCancelUpdateDependents');
+              if (cancel && shown(cancel)) {
+                cancel.click();
+                break;
+              }
+            }
+            return { ok: true, pressed };
+          } catch (error) {
+            return { ok: false, pressed, error: error instanceof Error ? error.message : String(error) };
+          }
+        })().then(sendResponse);
+        return true;
       }
 
       if (isCaptureSchemaRequest(message)) {

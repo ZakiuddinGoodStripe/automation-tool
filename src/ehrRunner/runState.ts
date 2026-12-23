@@ -27,6 +27,8 @@ export const EMPTY_RUN_STATE: RunState = { queue: [], busy: null, notes: {}, rep
 
 /** The queue's id for the automatic calendar sync. Not a request: it never shows as a task. */
 export const SYNC_JOB = 'calendar-sync';
+/** Writing changed patient details into their charts: a turn in the same queue, so it never overlaps a booking. */
+export const PATIENT_JOB = 'patient-updates';
 /** The hourly sync of the next 60 days: the same job in the queue under its own id, silent in the UI's sync status. */
 export const SYNC_WIDE_JOB = 'calendar-sync-wide';
 export const isSyncJob = (id: string | null | undefined) => id === SYNC_JOB || id === SYNC_WIDE_JOB;

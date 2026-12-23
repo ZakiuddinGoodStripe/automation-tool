@@ -38,7 +38,7 @@ import {
 import { clinicDayKey, parseDateKey, toDateKey, type Appointment } from '../appointments/appointments';
 import { DAYS_AHEAD, WIDE_DAYS_AHEAD, type SyncOutcome } from './calendarSync';
 import { readExamTabs } from './examTabs';
-import { EMPTY_RUN_STATE, RUN_LOG_KEY, RUN_STATE_KEY, restoreRunState, STAGE_REQUESTS_KEY, STAGES_KEY, SYNC_JOB, SYNC_WIDE_JOB, isSyncJob, type Note, type RunState, type Stage } from './runState';
+import { EMPTY_RUN_STATE, RUN_LOG_KEY, RUN_STATE_KEY, restoreRunState, STAGE_REQUESTS_KEY, STAGES_KEY, SYNC_JOB, SYNC_WIDE_JOB, PATIENT_JOB, isSyncJob, type Note, type RunState, type Stage } from './runState';
 
 // The Eyefinity runner, in the background: does each request's Eyefinity task start to finish, one at a time, whether
 // or not the side panel is open. Started by the web app (Create, Confirm) and by the panel's buttons.
@@ -175,7 +175,11 @@ async function eyefinityTabId(): Promise<number> {
 }
 
 /** `runSync`: the calendar sync job (see calendarSync.ts); `watching` is true while a new-patient form is being waited on. */
-export function createRunner(deps: SendDeps, runSync: (watching: boolean, daysAhead: number) => Promise<SyncOutcome>) {
+export function createRunner(
+  deps: SendDeps,
+  runSync: (watching: boolean, daysAhead: number) => Promise<SyncOutcome>,
+  writePatients: () => Promise<void> = async () => undefined,
+) {
   let state: RunState = { ...EMPTY_RUN_STATE };
   let loaded: Promise<void> | null = null;
   let pumping = false;
@@ -973,6 +977,13 @@ export function createRunner(deps: SendDeps, runSync: (watching: boolean, daysAh
           await save({ busy: null });
           continue;
         }
+        if (id === PATIENT_JOB) {
+          await save({ queue: rest, busy: { id, step: 'Updating patient details…' } });
+          // A failure leaves the changes waiting on the service: the next turn tries again.
+          await writePatients().catch((err) => console.warn('ChartFill: patient details were not written:', err));
+          await save({ busy: null });
+          continue;
+        }
         await save({ queue: rest, busy: { id: id!, step: 'Getting the booking…' } });
         let done = false;
         try {
@@ -1013,6 +1024,11 @@ export function createRunner(deps: SendDeps, runSync: (watching: boolean, daysAh
       void pump();
     },
     /** Puts the calendar sync at the back of the line, unless it is already waiting or running. */
+    async enqueuePatientUpdates(): Promise<void> {
+      await load();
+      if (state.busy?.id !== PATIENT_JOB && !state.queue.includes(PATIENT_JOB)) await save({ queue: [...state.queue, PATIENT_JOB] });
+      void pump();
+    },
     async enqueueSync(wide = false) {
       await load();
       const job = wide ? SYNC_WIDE_JOB : SYNC_JOB;

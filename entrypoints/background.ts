@@ -13,6 +13,7 @@ import { createRunner, findEyefinityTab, isEyefinityTab } from '../src/ehrRunner
 import { runCalendarSync } from '../src/ehrRunner/calendarSync';
 import { readRunState, RUN_LOG_KEY, SYNC_JOB } from '../src/ehrRunner/runState';
 import { EMPTY_CONNECTION, isStuck, keepConnected, STUCK_TEXT, type ConnectionState } from '../src/login/keepConnected';
+import { reviveEyefinityTab } from '../src/login/clickToConnect';
 import { closeEyefinityWindows } from '../src/login/closeEyefinity';
 import { reopenTab } from '../src/login/reopenTab';
 import { CALENDAR_AFTER_SIGN_IN_MS, calendarAfterSignIn } from '../src/login/calendarAfterSignIn';
@@ -456,9 +457,11 @@ export default defineBackground(() => {
           await browser.storage.session.set({ [CONNECTION_KEY]: { connected: true, signInTries: 0 } satisfies ConnectionState });
           const tab = await findEyefinityTab();
           if (tab) {
-            // Sitting on the sign-in page (the session ended): load it again so the login is typed in.
-            const { url } = await browser.tabs.get(tab.id);
-            if (url && new URL(url).pathname.toLowerCase().startsWith('/login')) await reopenTab(browser.tabs, tab.id, EYEFINITY_CALENDAR_URL);
+            // The session ended (sign-in page, or Eyefinity's "logged out" page): load the calendar so the login is typed in.
+            await reviveEyefinityTab(tab.id, {
+              askStatus: (id) => browser.tabs.sendMessage(id, { type: 'EHR_STATUS' }) as Promise<EhrStatusResponse | undefined>,
+              loadCalendar: (id) => browser.tabs.update(id, { url: EYEFINITY_CALENDAR_URL }),
+            });
             if (tab.windowId !== undefined) await browser.windows.update(tab.windowId, { focused: true });
             await browser.tabs.update(tab.id, { active: true });
             return { ok: true, opened: false };
@@ -686,7 +689,8 @@ export default defineBackground(() => {
       (async (): Promise<SearchEhrPatientsResponse | EhrStatusResponse> => {
         try {
           const tabs = await browser.tabs.query({ url: 'https://pm.eyefinity.com/*' });
-          const tab = tabs.find((t) => t.active) ?? tabs[0];
+          const calendar = await findEyefinityTab(); // the tab Connect signs in; an exam window left logged out must not answer for it
+          const tab = tabs.find((t) => t.id === calendar?.id) ?? tabs.find((t) => t.active) ?? tabs[0];
           if (!tab?.id) return { ok: false, error: 'Open Eyefinity in this browser and sign in, then search again.' };
           if (isEhrStatusRequest(message) && isStuck(await readConnection(), tab.url)) return { ok: false, error: STUCK_TEXT };
           const answer = (await browser.tabs.sendMessage(tab.id, message)) as SearchEhrPatientsResponse | EhrStatusResponse | undefined;

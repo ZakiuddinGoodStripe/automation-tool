@@ -17,6 +17,8 @@ export interface LinkDeps {
   signOut(): Promise<void>;
   /** Clears Eyefinity's cookies and reloads its open tabs, so nothing from the previous person's session stays on screen. */
   signOutEyefinity(): Promise<void>;
+  /** Clears Eyefinity's cookies and closes its windows. */
+  closeEyefinity(): Promise<void>;
 }
 
 const REFUSED = { ok: false, error: 'Not allowed from this page.' } as const;
@@ -56,17 +58,18 @@ export async function linkStatus(fromWebapp: boolean, deps: LinkDeps): Promise<L
 
 export async function unlinkSession(fromWebapp: boolean, deps: LinkDeps): Promise<UnlinkSessionResponse> {
   if (!fromWebapp) return REFUSED;
+  // First, or closing the window would make keepConnected open it again.
+  await deps.writeConnection({ connected: false, signInTries: 0 });
+  try {
+    await deps.closeEyefinity();
+  } catch {
+    // best effort: the Eyefinity session also times out on its own
+  }
   try {
     await deps.signOut();
   } catch {
     // best effort: the session also ends on its own
   }
-  try {
-    await deps.signOutEyefinity();
-  } catch {
-    // best effort: the Eyefinity session also times out on its own
-  }
   await deps.setToken(null);
-  await deps.writeConnection({ connected: false, signInTries: 0 });
   return { ok: true };
 }

@@ -9,10 +9,11 @@ import { patchExamFill, readExamClicks, readExamFills, setExamClick, setExamFill
 import { isSaveDone } from '../src/ehrRunner/examSaveDetect';
 import { fetchEyefinityLogin } from '../src/api/eyefinityLogin';
 import { loadSettings } from '../src/settings/settingsStore';
-import { createRunner, findEyefinityTab } from '../src/ehrRunner/runner';
+import { createRunner, findEyefinityTab, isEyefinityTab } from '../src/ehrRunner/runner';
 import { runCalendarSync } from '../src/ehrRunner/calendarSync';
 import { readRunState, RUN_LOG_KEY, SYNC_JOB } from '../src/ehrRunner/runState';
 import { EMPTY_CONNECTION, isStuck, keepConnected, STUCK_TEXT, type ConnectionState } from '../src/login/keepConnected';
+import { closeEyefinityWindows } from '../src/login/closeEyefinity';
 import { reopenTab } from '../src/login/reopenTab';
 import { CALENDAR_AFTER_SIGN_IN_MS, calendarAfterSignIn } from '../src/login/calendarAfterSignIn';
 import { isAllowedWebappOrigin } from '../src/webappOrigin';
@@ -221,6 +222,14 @@ const linkDeps: LinkDeps = {
         }
       }),
     );
+  },
+  closeEyefinity: async () => {
+    await browser.browsingData.remove({ origins: ['https://pm.eyefinity.com'] }, { cookies: true }).catch(() => undefined); // the next link clears them again
+    if (healing) {
+      await healing; // it may be opening the window right now, and writes the state it started with
+      await browser.storage.session.set({ [CONNECTION_KEY]: EMPTY_CONNECTION });
+    }
+    await closeEyefinityWindows(browser.tabs, isEyefinityTab, (tabId) => reopenTab(browser.tabs, tabId, EYEFINITY_CALENDAR_URL));
   },
 };
 

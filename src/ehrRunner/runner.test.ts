@@ -228,6 +228,8 @@ describe('runner stop', () => {
 });
 
 describe('runner save, the calendar decides', () => {
+  /** Lets a test look at what is on disk at the moment Save is clicked. */
+  const saveHook: { onPress?: () => void } = {};
   let session: Record<string, unknown>;
   let local: Record<string, unknown>;
   let sent: string[];
@@ -292,7 +294,7 @@ describe('runner save, the calendar decides', () => {
             case 'APPLY_FILL': return { ok: true, report: { results: [], noData: [], notBound: [], labels: {} } };
             case 'READ_APPT_FIELDS': return { ok: true, open: true, type: 'Exam', typeValue: 'Exam', duration: '30 min.', durationValue: '30', time: '9:00 AM' };
             case 'SET_CONFIRMATION': return { ok: true };
-            case 'PRESS_SAVE': return saveReply;
+            case 'PRESS_SAVE': saveHook.onPress?.(); return saveReply;
             case 'PRESS_SCHEDULE': return scheduleReply;
             case 'READ_DAY': return readDay(++reads);
             case 'CLOSE_APPT_DIALOG': return { ok: true, wasOpen: true };
@@ -313,6 +315,58 @@ describe('runner save, the calendar decides', () => {
     expect(markRequestScheduled).toHaveBeenCalledTimes(1);
     expect(sent).toContain('CLOSE_APPT_DIALOG');
     expect(stored().notes.r1).toBeUndefined();
+  });
+
+  const stage = () => (local[STAGES_KEY] as Record<string, { pressing?: number; savedAt?: number; step?: string }>).r1;
+  const nothing = () => ({ ok: true, appointments: [], areas: null });
+  /** A run that was stopped between pressing Save and hearing back: only what is on disk is left. */
+  const stoppedMidSave = () => {
+    local[STAGES_KEY] = { r1: { before: [], step: 'filled', at: Date.now(), slot: request.appointment, pressing: Date.now() } };
+  };
+
+  it('writes down that it is about to press Save before the click, and replaces that with the answer', async () => {
+    let atClick: number | undefined;
+    Object.defineProperty(saveHook, 'onPress', { value: () => (atClick = stage()?.pressing), configurable: true });
+    saveReply = stillOpen;
+    readDay = nothing;
+    await run();
+    expect(atClick).toEqual(expect.any(Number));
+    expect(stage()).toMatchObject({ savedAt: expect.any(Number) });
+    expect(stage()?.pressing).toBeUndefined();
+  });
+
+  it.each([
+    ['never clicked', { ok: false, pressed: false, error: 'Save was not found.' }],
+    ['refused with a warning', { ok: false, pressed: true, blocked: true, error: 'Eyefinity shows a warning.' }],
+  ])('clears the mark when Save was %s, so a later run may book again', async (_, reply) => {
+    saveReply = reply;
+    readDay = nothing;
+    await run();
+    expect(stage()?.step).toBe('filled');
+    expect(stage()?.pressing).toBeUndefined();
+    expect(stage()?.savedAt).toBeUndefined();
+  });
+
+  it.each([[true], [false]])('after a restart with no answer and no visit, stops for a person and books nothing (dialog open: %s)', async (open) => {
+    stoppedMidSave();
+    slotOpen = open;
+    readDay = nothing;
+    await run();
+    expect(sent).not.toContain('PRESS_SAVE');
+    expect(sent).not.toContain('OPEN_SLOT');
+    expect(sent).not.toContain('CLOSE_APPT_DIALOG');
+    expect(stored().notes.r1).toMatchObject({ kind: 'error', text: expect.stringContaining('stopped while pressing Save') });
+    expect(stored().retries.r1).toBeUndefined();
+    expect(markRequestScheduled).not.toHaveBeenCalled();
+  });
+
+  it('after a restart with no answer, reports the visit when the calendar has it', async () => {
+    stoppedMidSave();
+    slotOpen = false;
+    readDay = () => ({ ok: true, appointments: [visit], areas: null });
+    await run();
+    expect(markRequestScheduled).toHaveBeenCalledTimes(1);
+    expect(sent).not.toContain('PRESS_SAVE');
   });
 
   it('presses Schedule appointment once more when the dialog stayed and the calendar shows no visit, then finds the visit', async () => {
@@ -1638,6 +1692,30 @@ describe('runner wide sync job and server notes', () => {
     await settle();
     expect(stored().lastSync).toBeNull();
     expect(stored().queue).toEqual([]);
+  });
+
+  it('keeps a failed hourly sync for the panel, and forgets it once an hourly sync works', async () => {
+    let outcome: SyncOutcome = { kind: 'failed', text: 'The calendar was not fully read.' };
+    const runner = createRunner({} as SendDeps, async () => outcome);
+    await runner.enqueueSync(true);
+    await settle();
+    expect(stored().lastWideSync).toMatchObject({ ok: false, text: 'The calendar was not fully read.' });
+    outcome = { kind: 'skipped', reason: 'Eyefinity is not open.' };
+    await runner.enqueueSync(true);
+    await settle();
+    expect(stored().lastWideSync).toMatchObject({ ok: false });
+    outcome = { kind: 'sent' };
+    await runner.enqueueSync(true);
+    await settle();
+    expect(stored().lastWideSync).toMatchObject({ ok: true });
+    expect(stored().lastWideSync?.text).toBeUndefined();
+  });
+
+  it.each([[false, 'lastSync'], [true, 'lastWideSync']] as const)('says how many visits the server refused (hourly: %s)', async (wide, key) => {
+    const runner = createRunner({} as SendDeps, async () => ({ kind: 'sent', refused: 2 }));
+    await runner.enqueueSync(wide);
+    await settle();
+    expect(stored()[key]).toMatchObject({ ok: true, text: '2 visits were refused by the server and not saved.' });
   });
 
   it('sends a stop note to the server, and a clear when the booking starts again', async () => {

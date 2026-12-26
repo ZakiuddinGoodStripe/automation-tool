@@ -29,6 +29,7 @@ function deps(over: Partial<SendDeps> & { settings?: Settings; token?: string | 
     hasPermission: over.hasPermission ?? (async () => true),
     fetch: over.fetch ?? okFetch,
     timeoutMs: over.timeoutMs,
+    client: over.client,
     getToken: async () => store.token,
     setToken: async (t) => {
       store.token = t;
@@ -46,6 +47,26 @@ async function failure(promise: Promise<unknown>): Promise<string> {
   }
   throw new Error('expected a failure');
 }
+
+describe('what the server is told about the sender and the reading', () => {
+  const sentTo = async (over: Partial<SendDeps>, exportedAt: Date) => {
+    const fetch = vi.fn(okFetch);
+    await sendAppointments(buildExport('2026-11-01', '2026-11-07', [], exportedAt, 'exp-1'), deps({ ...over, fetch }));
+    return fetch.mock.calls.at(-1)![1]!;
+  };
+
+  it('sends how old the reading is, by this PC\'s own clock', async () => {
+    const init = await sentTo({}, new Date(Date.now() - 40_000));
+    const { readAgeMs } = JSON.parse(init.body as string) as { readAgeMs: number };
+    expect(readAgeMs).toBeGreaterThanOrEqual(40_000);
+    expect(readAgeMs).toBeLessThan(50_000);
+  });
+
+  it('names itself in X-Client when a name is given, and sends none otherwise', async () => {
+    expect((await sentTo({ client: 'chartfill/1.2.3' }, new Date())).headers).toMatchObject({ 'X-Client': 'chartfill/1.2.3' });
+    expect((await sentTo({}, new Date())).headers).not.toHaveProperty('X-Client');
+  });
+});
 
 describe('mapping', () => {
   it('maps an appointment to a new check-in', () => {
@@ -143,7 +164,7 @@ describe('sendAppointments', () => {
     expect(spy).toHaveBeenCalledTimes(1);
     const [url, init] = spy.mock.calls[0]!;
     expect(url).toBe('https://svc.example/api/patient-check-in/sync');
-    expect(JSON.parse(String(init.body))).toEqual({ from: '2026-11-01', to: '2026-11-07', appointments: [] });
+    expect(JSON.parse(String(init.body))).toEqual({ from: '2026-11-01', to: '2026-11-07', appointments: [], readAgeMs: expect.any(Number) });
   });
 
   it('refuses before any request when the URL, sign-in or permission is missing', async () => {

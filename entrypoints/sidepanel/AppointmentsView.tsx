@@ -57,9 +57,10 @@ function AppointmentsView({ settings }: { settings: Settings }) {
     setSendState({ kind: 'idle' });
     try {
       const tabId = await getActiveTabId();
+      const readAt = new Date(); // before the read: the server is told how old the reading is
       const res = (await browser.tabs.sendMessage(tabId, { type: 'FETCH_APPOINTMENTS', from, to })) as FetchAppointmentsResponse;
       if (!res.ok) setError(res.error);
-      else setResult({ payload: buildExport(from, to, res.appointments, undefined, undefined, res.provider), incompleteWeeks: res.incompleteWeeks, lookupFailures: res.lookupFailures ?? 0 });
+      else setResult({ payload: buildExport(from, to, res.appointments, readAt, undefined, res.provider), incompleteWeeks: res.incompleteWeeks, lookupFailures: res.lookupFailures ?? 0 });
     } catch (err) {
       setError(friendly(err));
     } finally {

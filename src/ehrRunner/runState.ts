@@ -17,6 +17,8 @@ export type RunState = {
   watching: { id: string; tabId: number; until: number } | null;
   /** The last automatic calendar sync that sent or failed (a skipped turn leaves it as it was). */
   lastSync: { at: number; ok: boolean; text?: string } | null;
+  /** The last hourly (60-day) sync that sent or failed, kept apart so the next 5-minute one does not hide it. */
+  lastWideSync?: { at: number; ok: boolean; text?: string } | null;
   /** Why the last sync turn was skipped (a booking in progress, Eyefinity not open…); null once a turn sends or fails. */
   syncWait: string | null;
   /** Bookings that failed cleanly and will run again by themselves at `at`; `count` tries so far; `text` the last reason. */
@@ -56,6 +58,11 @@ export type Stage = {
   rebooks?: number;
   /** When Save was pressed and Eyefinity may have taken it (it closed the form, or the outcome is unknown). Such a visit may show on the calendar late, so it is never booked again by itself. */
   savedAt?: number;
+  /**
+   * Written just before Save is clicked and dropped once Save answers. Still here after a restart or a lost reply: the
+   * visit may be saved, so it is looked for like an accepted one and never booked again by itself.
+   */
+  pressing?: number;
 };
 export const STAGES_KEY = 'chartfill.pendingStages';
 /** Each stage's `request` (it names the patient), kept apart in storage.session: memory only, gone when the browser closes. */

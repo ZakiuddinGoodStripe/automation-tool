@@ -9,6 +9,8 @@ export interface FetchDeps {
   fetch: typeof fetch;
   /** Give up on the server after this long. Default 30 s. */
   timeoutMs?: number;
+  /** "name/version", sent as X-Client so the server's log shows which build called. */
+  client?: string;
 }
 
 /** Carries a message that is safe and useful to show the operator. Never contains request or response data. */
@@ -178,6 +180,7 @@ export async function call(
       method: init.method,
       headers: {
         Accept: 'application/json',
+        ...(deps.client ? { 'X-Client': deps.client } : {}),
         ...(target.token ? { Authorization: `Bearer ${target.token}` } : {}),
         ...(init.body !== undefined ? { 'Content-Type': 'application/json' } : {}),
       },
@@ -241,6 +244,9 @@ export async function sendAppointments(payload: AppointmentExport, deps: SendDep
     to: payload.to,
     // Only the provider the read was made for can be seen missing; without one the service removes nothing.
     ...(payload.provider ? { provider: payload.provider } : {}),
+    // How old the reading is, so a visit booked while it was being read is not taken for removed. Both times are this
+    // PC's clock, so it does not matter if that clock is wrong.
+    readAgeMs: Math.max(0, Date.now() - Date.parse(payload.exportedAt)),
     // Eyefinity's service types; the service keeps its stored list when none are sent.
     appointments: payload.appointments.map((a) =>
       toCheckIn(a, pickPaymentMode(modes, hasInsurance(a.medicalInsurance) || hasInsurance(a.visionInsurance))),

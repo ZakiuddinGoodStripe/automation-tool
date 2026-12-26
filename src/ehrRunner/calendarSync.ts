@@ -6,7 +6,7 @@ export const DAYS_AHEAD = 6; // today and the next six days
 export const WIDE_DAYS_AHEAD = 60; // the hourly sync: today and the next 60 days (the server accepts up to 62)
 
 /** What a sync turn did. `skipped` is not a failure: nothing was read or sent, and the next turn tries again. */
-export type SyncOutcome = { kind: 'sent' } | { kind: 'skipped'; reason: string } | { kind: 'failed'; text: string; transient?: boolean };
+export type SyncOutcome = { kind: 'sent'; refused?: number } | { kind: 'skipped'; reason: string } | { kind: 'failed'; text: string; transient?: boolean };
 
 /** Everything that touches the browser or the server, injected so the decision logic is testable. */
 export interface CalendarSyncDeps {
@@ -60,6 +60,6 @@ export async function runCalendarSync(deps: CalendarSyncDeps, watching: boolean,
   if (!read.ok) return /calendar is not loaded/i.test(read.error) ? skip('The calendar is not open.') : { kind: 'failed', text: read.error };
   // A partial read would look like cancellations to the server, so it is not sent.
   if (read.incompleteWeeks.length > 0) return { kind: 'failed', text: 'The calendar was not fully read. Trying again soon.' };
-  await deps.send(buildExport(from, to, read.appointments, now, undefined, read.provider));
-  return { kind: 'sent' };
+  const answer = (await deps.send(buildExport(from, to, read.appointments, now, undefined, read.provider))) as { failed?: number } | undefined;
+  return answer?.failed ? { kind: 'sent', refused: answer.failed } : { kind: 'sent' };
 }

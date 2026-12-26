@@ -103,6 +103,9 @@ const snapshotOf = (r: PendingRequest): NonNullable<Stage['request']> => ({
   patient: { firstName: r.patient.firstName, lastName: r.patient.lastName, existingPatientId: r.patient.existingPatientId },
   appointment: { ...r.appointment },
 });
+const PRESS_UNKNOWN =
+  "ChartFill was stopped while pressing Save, and the visit is not on the calendar, so it will not book it again by itself. Check Eyefinity. If the visit is not there, press Stop this booking in the ChartFill side panel, then start it again.";
+
 const filledStage = (r: PendingRequest, before: string[], adopt?: string, rebooks?: number): Stage => ({
   before,
   step: 'filled',
@@ -428,14 +431,20 @@ export function createRunner(
     // Last look right before Save: what the form shows is what gets booked.
     await checkForm(tabId, r);
     await step(r.id, 'Saving in Eyefinity…');
+    // On disk before the click: if the browser stops before the answer, the visit may be saved and must not be booked again.
+    const beforeClick = await stageOf(r.id);
+    if (beforeClick) await setStage(r.id, { ...beforeClick, pressing: Date.now() });
     const saved = (await browser.tabs.sendMessage(tabId, { type: 'PRESS_SAVE', form: 'appointment' })) as PressSaveResponse;
     // Save never clicked, or a warning is waiting for a person: nothing is saved yet. Any other failure may still have saved
     // the visit (Eyefinity can leave its dialog showing), so the calendar decides.
-    if (!saved.ok && (!saved.pressed || saved.blocked)) throw stop('error', `${saved.error} Then press Confirm it's saved.`);
+    if (!saved.ok && (!saved.pressed || saved.blocked)) {
+      if (beforeClick) await setStage(r.id, beforeClick); // a definite answer: nothing was saved
+      throw stop('error', `${saved.error} Then press Confirm it's saved.`);
+    }
     // Eyefinity may have taken the Save (or the outcome is unknown): remember it, so the visit is never booked again by itself.
-    const stageNow = await stageOf(r.id);
-    if (stageNow) await setStage(r.id, { ...stageNow, savedAt: Date.now() });
-    const before = stageNow?.before;
+    const { pressing: _, ...stageNow } = (await stageOf(r.id)) ?? ({} as Partial<Stage>);
+    if (stageNow.step) await setStage(r.id, { ...(stageNow as Stage), savedAt: Date.now() });
+    const before = stageNow.before;
     const matcher = (day: Parameters<typeof findSavedAppointment>[0]) => {
       const found = findSavedAppointment(day, r, before);
       return found.ok || found.reason === 'ambiguous' ? found : undefined;
@@ -596,6 +605,8 @@ export function createRunner(
         if (!dialogSlotProblem(apptOpen, filled.appointment)) await closeLeftoverDialog(tabId);
         throw stop('info', 'Eyefinity accepted the save, but the visit is not on the calendar yet. Press Try again in a minute; ChartFill checks the calendar first.');
       }
+      // The form is left open: if it was not saved, the person can still check it and click Save.
+      if (stage.pressing) throw stop('error', PRESS_UNKNOWN);
       // The calendar was read and shows no new visit, and no Save was ever accepted: close this form and book again.
       if (await rebook(r, tabId, stage, apptOpen, opts)) return;
       throw notSavedStop(filled, stage?.rebooks ?? 0);
@@ -625,6 +636,7 @@ export function createRunner(
         if (stage.savedAt) {
           throw stop('info', 'Eyefinity accepted the save, but the visit is not on the calendar yet. Press Try again in a minute; ChartFill checks the calendar first.');
         }
+        if (stage.pressing) throw stop('error', PRESS_UNKNOWN);
         // The calendar was read and shows no new visit: nothing was saved, so book again (a few times at most).
         if (await rebook(r, tabId, stage, null, opts)) return;
         throw notSavedStop(filled, stage.rebooks ?? 0);
@@ -948,14 +960,20 @@ export function createRunner(
     } catch (err) {
       outcome = { kind: 'failed', text: err instanceof Error ? err.message : String(err) };
     }
-    // The hourly wide sync is silent: its result never changes the sync status the 5-minute sync shows; the next hour tries again.
+    const refused =
+      outcome.kind === 'sent' && outcome.refused
+        ? `${outcome.refused} ${outcome.refused === 1 ? 'visit was' : 'visits were'} refused by the server and not saved.`
+        : undefined;
+    const result = (ok: boolean, text?: string) => ({ at: Date.now(), ok, ...(text ? { text } : {}) });
+    // The hourly wide sync keeps its own result, so it never changes the status of the 5-minute one; the next hour tries again.
     if (daysAhead !== SYNC_DAYS_AHEAD) {
-      if (outcome.kind === 'failed') console.warn('ChartFill: wide calendar sync failed:', outcome.text);
+      if (outcome.kind === 'sent') await save({ lastWideSync: result(true, refused) });
+      else if (outcome.kind === 'failed') await save({ lastWideSync: result(false, outcome.text) });
       return;
     }
     if (outcome.kind === 'sent') {
       transientSyncs = 0;
-      await save({ lastSync: { at: Date.now(), ok: true }, syncWait: null });
+      await save({ lastSync: result(true, refused), syncWait: null });
     } else if (outcome.kind === 'failed' && outcome.transient && ++transientSyncs === 1) {
       // The first "page not answering" in a row is often a page still loading: wait, and try once more soon. The alarm is the safety net.
       await save({ syncWait: 'Waiting for the Eyefinity page to load.' });

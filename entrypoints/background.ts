@@ -1,3 +1,4 @@
+import { version } from '../package.json';
 import { sendAppointments, signOut, testAppointmentsConnection, TOKEN_KEY, type FetchDeps, type SendDeps } from '../src/api/sendAppointments';
 import { listPendingRequests, markEhrConfirmation, markRequestCancelled, markRequestScheduled } from '../src/api/pendingRequests';
 import { listPatientUpdates, reportPatientUpdate } from '../src/api/patientUpdates';
@@ -119,6 +120,7 @@ const deps: FetchDeps = {
   loadSettings,
   hasPermission: (originPattern) => browser.permissions.contains({ origins: [originPattern] }),
   fetch: (input, init) => fetch(input, init),
+  client: `chartfill/${version}`,
 };
 
 const sendDeps: SendDeps = {

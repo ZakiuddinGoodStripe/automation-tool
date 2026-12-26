@@ -31,6 +31,11 @@ describe('runCalendarSync', () => {
     expect(send).toHaveBeenCalledWith(expect.objectContaining({ from: '2026-11-30', to: '2026-12-06', count: 1, appointments: [appt] }));
   });
 
+  it('says how many visits the server refused', async () => {
+    const { deps } = make({ send: async () => ({ failed: 3 }) });
+    expect(await runCalendarSync(deps, false)).toEqual({ kind: 'sent', refused: 3 });
+  });
+
   it('never sends a read with incomplete weeks', async () => {
     const { deps, send } = make({ readAppointments: async () => ({ ok: true, appointments: [appt], incompleteWeeks: ['2026-12-06'] }) });
     expect((await runCalendarSync(deps, false)).kind).toBe('failed');

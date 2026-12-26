@@ -24,7 +24,7 @@ function App() {
   // The background syncs the calendar; the panel only shows how the last one went.
   const [sync, setSync] = useState<SyncView>({ lastSync: null, syncWait: null, syncing: false });
   useEffect(() => {
-    const pick = (r: RunState): SyncView => ({ lastSync: r.lastSync, syncWait: r.syncWait, syncing: isSyncJob(r.busy?.id) || r.queue.includes(SYNC_JOB) });
+    const pick = (r: RunState): SyncView => ({ lastSync: r.lastSync, lastWideSync: r.lastWideSync, syncWait: r.syncWait, syncing: isSyncJob(r.busy?.id) || r.queue.includes(SYNC_JOB) });
     void readRunState().then((r) => setSync(pick(r)));
     const onChange = (changes: Record<string, { newValue?: unknown }>, area: string) => {
       if (area === 'session' && changes[RUN_STATE_KEY]) setSync(pick({ ...EMPTY_RUN_STATE, ...(changes[RUN_STATE_KEY].newValue as RunState | undefined) }));
@@ -79,12 +79,12 @@ function App() {
   );
 }
 
-type SyncView = Pick<RunState, 'lastSync' | 'syncWait'> & { syncing: boolean };
+type SyncView = Pick<RunState, 'lastSync' | 'lastWideSync' | 'syncWait'> & { syncing: boolean };
 
 const clock = (at: number) => new Date(at).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
 
 /** One line under the name: all is well, or the first thing missing and the button that fixes it. */
-function ConnectionLine({ conn, sync: { lastSync: sync, syncWait, syncing } }: { conn: Connection; sync: SyncView }) {
+function ConnectionLine({ conn, sync: { lastSync: sync, lastWideSync: wide, syncWait, syncing } }: { conn: Connection; sync: SyncView }) {
   const problem: { text: string; fix?: string; act?: () => void } | null = !conn.signedIn
     ? conn.webappTab ? { text: 'Not connected', fix: 'Connect', act: () => void connectWebapp() } : { text: 'Not connected' }
     : conn.eyefinity === 'closed'
@@ -105,8 +105,10 @@ function ConnectionLine({ conn, sync: { lastSync: sync, syncWait, syncing } }: {
       )}
       {/* When the calendar last reached the server, and if not, why: shown even while another problem is. */}
       {syncing && <span className="sync">Syncing calendar…</span>}
-      {!syncing && sync?.ok && <span className="sync">Calendar synced {clock(sync.at)}</span>}
+      {!syncing && sync?.ok && !sync.text && <span className="sync">Calendar synced {clock(sync.at)}</span>}
+      {!syncing && sync?.ok && sync.text && <span className="state warn"><Icon name="alert" size={15} />Calendar synced {clock(sync.at)}, but {sync.text}</span>}
       {!syncing && sync && !sync.ok && <span className="state warn"><Icon name="alert" size={15} />Calendar not synced · {clock(sync.at)}{sync.text ? `. ${sync.text}` : ''}</span>}
+      {!syncing && wide && (!wide.ok || wide.text) && <span className="state warn"><Icon name="alert" size={15} />{wide.ok ? 'Next 60 days synced' : 'Next 60 days not synced'} · {clock(wide.at)}{wide.text ? `. ${wide.text}` : ''}</span>}
       {!syncing && !sync && !problem && <span className="sync">Calendar not synced yet{syncWait ? ` · ${syncWait}` : ''}</span>}
       <button className="sync-now" disabled={syncing} aria-label="Sync the calendar now" title="Sync the calendar now" onClick={() => void browser.runtime.sendMessage({ type: 'SYNC_CALENDAR_NOW' }).catch(() => undefined)}>
         <Icon name="refresh" size={15} />

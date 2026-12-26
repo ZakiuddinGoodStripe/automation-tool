@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { isStuck, keepConnected, MAX_SIGN_IN_TRIES, type ConnectionState, type KeepConnectedDeps } from './keepConnected';
+import { isStuck, keepConnected, MAX_SIGN_IN_TRIES, refuseSignIn, STUCK_TEXT, stuckText, type ConnectionState, type KeepConnectedDeps } from './keepConnected';
 
 const CALENDAR = 'https://pm.eyefinity.com/Appointments/Calendar';
 const LOGIN = 'https://pm.eyefinity.com/Login?ReturnUrl=%2FAppointments%2FCalendar';
@@ -69,5 +69,25 @@ describe('isStuck', () => {
     expect(isStuck(capped, undefined)).toBe(false);
     expect(isStuck({ connected: true, signInTries: MAX_SIGN_IN_TRIES - 1 }, LOGIN)).toBe(false);
     expect(isStuck({ connected: false, signInTries: MAX_SIGN_IN_TRIES }, LOGIN)).toBe(false);
+  });
+});
+
+describe('a sign-in the service refuses', () => {
+  const refused = refuseSignIn({ connected: true, signInTries: 1 }, 'Too many Eyefinity sign-ins this hour. Try again later.');
+
+  it('is not tried again, and its own message is shown', async () => {
+    const { deps } = make(refused, { id: 4, url: LOGIN });
+    expect(await keepConnected(deps)).toBe('stuck');
+    expect(deps.armLogin).not.toHaveBeenCalled();
+    expect(deps.reload).not.toHaveBeenCalled();
+    expect(isStuck(refused, LOGIN)).toBe(true);
+    expect(stuckText(refused)).toBe('Too many Eyefinity sign-ins this hour. Try again later.');
+    expect(stuckText({ connected: true, signInTries: 2 })).toBe(STUCK_TEXT);
+  });
+
+  it('is forgotten once Eyefinity is signed in', async () => {
+    const { deps, saved } = make(refused, { id: 4, url: CALENDAR });
+    expect(await keepConnected(deps)).toBe('ok');
+    expect(saved()).toEqual({ connected: true, signInTries: 0 });
   });
 });

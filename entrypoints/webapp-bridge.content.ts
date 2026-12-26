@@ -27,7 +27,7 @@ import {
   type ReadEhrDayResponse,
   type SearchEhrPatientsResponse,
 } from '../src/messages';
-import { isAllowedWebappOrigin } from '../src/webappOrigin';
+import { isAllowedWebappOrigin, LOCAL_WEBAPP } from '../src/webappOrigin';
 
 // Runs on the Dr. Priya web app's pages only. The page asks with window.postMessage; this relays to the background,
 // which asks the open Eyefinity tab. Nothing is stored here.
@@ -36,7 +36,7 @@ const FROM_PAGE = 'drpriya-web';
 const FROM_EXTENSION = 'chartfill';
 
 export default defineContentScript({
-  matches: ['https://scheduler.drpriya.com/*', 'http://localhost/*', 'http://127.0.0.1/*'],
+  matches: ['https://scheduler.drpriya.com/*', ...(LOCAL_WEBAPP ? ['http://localhost/*', 'http://127.0.0.1/*'] : [])],
   main() {
     if (!isAllowedWebappOrigin(window.location.origin, import.meta.env.DEV)) return;
     // Only the newest copy in the page answers: after an update the background injects a fresh copy into open pages

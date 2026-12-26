@@ -7,6 +7,8 @@ export const MAX_SIGN_IN_TRIES = 2;
 export interface ConnectionState {
   connected: boolean;
   signInTries: number;
+  /** Why the service would not hand out the login; shown instead of STUCK_TEXT. */
+  refusal?: string;
 }
 export const EMPTY_CONNECTION: ConnectionState = { connected: false, signInTries: 0 };
 
@@ -35,6 +37,11 @@ export const STUCK_TEXT =
 /** Connected, on Eyefinity's sign-in page, and out of tries: only a person can go on. */
 export const isStuck = (s: ConnectionState, url?: string) => s.connected && s.signInTries >= MAX_SIGN_IN_TRIES && isSignInPage(url);
 
+/** The service refused to give the login: no more tries until the desk presses Sync Eyefinity. */
+export const refuseSignIn = (s: ConnectionState, refusal: string): ConnectionState => ({ ...s, signInTries: MAX_SIGN_IN_TRIES, refusal });
+
+export const stuckText = (s: ConnectionState) => s.refusal ?? STUCK_TEXT;
+
 export async function keepConnected(deps: KeepConnectedDeps): Promise<KeepConnectedOutcome> {
   const state = await deps.readState();
   if (!state.connected) return 'idle';
@@ -50,6 +57,6 @@ export async function keepConnected(deps: KeepConnectedDeps): Promise<KeepConnec
     await deps.reload(tab.id); // the sign-in page asks for the login as it loads
     return 'signing-in';
   }
-  if (state.signInTries !== 0) await deps.writeState({ ...state, signInTries: 0 });
+  if (state.signInTries !== 0) await deps.writeState({ connected: state.connected, signInTries: 0 });
   return 'ok';
 }

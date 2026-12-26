@@ -44,7 +44,7 @@ export async function linkSession(token: string, fromWebapp: boolean, deps: Link
   }
   await deps.setToken(token);
   // Keep the count: a relink must not give a wrong Eyefinity password two more sign-in tries each time.
-  await deps.writeConnection({ connected: true, signInTries: (await deps.readConnection()).signInTries });
+  await deps.writeConnection({ ...(await deps.readConnection()), connected: true });
   await deps.armLogin();
   deps.heal();
   deps.enqueueSync();

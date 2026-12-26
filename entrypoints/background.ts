@@ -8,12 +8,12 @@ import { fillExam } from '../src/ehrRunner/examWriteback';
 import { forgetExamTab, readExamTabs, setExamTab } from '../src/ehrRunner/examTabs';
 import { patchExamFill, readExamClicks, readExamFills, setExamClick, setExamFill } from '../src/ehrRunner/examFills';
 import { isSaveDone } from '../src/ehrRunner/examSaveDetect';
-import { fetchEyefinityLogin } from '../src/api/eyefinityLogin';
+import { EyefinityLimitError, fetchEyefinityLogin } from '../src/api/eyefinityLogin';
 import { loadSettings } from '../src/settings/settingsStore';
 import { createRunner, findEyefinityTab, isEyefinityTab } from '../src/ehrRunner/runner';
 import { runCalendarSync } from '../src/ehrRunner/calendarSync';
 import { readRunState, RUN_LOG_KEY, SYNC_JOB } from '../src/ehrRunner/runState';
-import { EMPTY_CONNECTION, isStuck, keepConnected, STUCK_TEXT, type ConnectionState } from '../src/login/keepConnected';
+import { EMPTY_CONNECTION, isStuck, keepConnected, refuseSignIn, stuckText, type ConnectionState } from '../src/login/keepConnected';
 import { reviveEyefinityTab } from '../src/login/clickToConnect';
 import { closeEyefinityWindows } from '../src/login/closeEyefinity';
 import { reopenTab } from '../src/login/reopenTab';
@@ -490,6 +490,8 @@ export default defineBackground(() => {
           await browser.storage.session.set({ [CALENDAR_AFTER_SIGN_IN_KEY]: Date.now() + CALENDAR_AFTER_SIGN_IN_MS });
           return { ok: true, login };
         } catch (error) {
+          // Too many this hour: stop the self-healing from asking again, and show the desk why.
+          if (error instanceof EyefinityLimitError) await browser.storage.session.set({ [CONNECTION_KEY]: refuseSignIn(await readConnection(), error.message) });
           return { ok: false, error: errorMessage(error) };
         }
       })().then(sendResponse);
@@ -694,7 +696,8 @@ export default defineBackground(() => {
           const calendar = await findEyefinityTab(); // the tab Connect signs in; an exam window left logged out must not answer for it
           const tab = tabs.find((t) => t.id === calendar?.id) ?? tabs.find((t) => t.active) ?? tabs[0];
           if (!tab?.id) return { ok: false, error: 'Open Eyefinity in this browser and sign in, then search again.' };
-          if (isEhrStatusRequest(message) && isStuck(await readConnection(), tab.url)) return { ok: false, error: STUCK_TEXT };
+          const connection = isEhrStatusRequest(message) ? await readConnection() : null;
+          if (connection && isStuck(connection, tab.url)) return { ok: false, error: stuckText(connection) };
           const answer = (await browser.tabs.sendMessage(tab.id, message)) as SearchEhrPatientsResponse | EhrStatusResponse | undefined;
           // No answer at all: the open Eyefinity tab still runs an older copy of the extension (it was reloaded after the tab opened).
           return answer ?? { ok: false, error: 'Reload the Eyefinity page (F5) so the extension can update it.' };

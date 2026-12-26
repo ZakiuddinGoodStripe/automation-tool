@@ -21,7 +21,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
         with:
           version: 12
 
@@ -45,7 +45,7 @@ jobs:
 
       - name: Sign in to Google as the publisher service account
         id: auth
-        uses: google-github-actions/auth@v2
+        uses: google-github-actions/auth@c200f3691d83b41bf9bbd8638997a462592937ed # v2.1.13
         with:
           workload_identity_provider: projects/213397857489/locations/global/workloadIdentityPools/github/providers/automation-tool
           service_account: chartfill-publisher@chartfill-publish.iam.gserviceaccount.com

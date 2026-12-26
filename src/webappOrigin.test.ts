@@ -2,11 +2,17 @@ import { describe, expect, it } from 'vitest';
 import { isAllowedWebappOrigin } from './webappOrigin';
 
 describe('isAllowedWebappOrigin', () => {
-  it('production answers the live web app and the dev server on port 5173 only', () => {
+  it('the store build answers the live web app only', () => {
+    expect(isAllowedWebappOrigin('https://scheduler.drpriya.com', false, false)).toBe(true);
+    for (const o of ['http://localhost:5173', 'http://127.0.0.1:5173', 'http://localhost', 'http://scheduler.drpriya.com'])
+      expect(isAllowedWebappOrigin(o, false, false)).toBe(false);
+  });
+
+  it('a local build (npm run build:local) also answers the dev server on port 5173 only', () => {
     for (const o of ['https://scheduler.drpriya.com', 'http://localhost:5173', 'http://127.0.0.1:5173'])
-      expect(isAllowedWebappOrigin(o, false)).toBe(true);
+      expect(isAllowedWebappOrigin(o, false, true)).toBe(true);
     for (const o of ['http://127.0.0.1:5190', 'http://localhost:5180', 'http://localhost', 'http://scheduler.drpriya.com'])
-      expect(isAllowedWebappOrigin(o, false)).toBe(false);
+      expect(isAllowedWebappOrigin(o, false, true)).toBe(false);
   });
 
   it('development also answers localhost and 127.0.0.1 on any port', () => {

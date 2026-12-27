@@ -3,6 +3,7 @@ import type {
   CaptureSchemaResponse,
   ClickNewPatientResponse,
   CloseApptDialogResponse,
+  CancelVisitResponse,
   FindVisitResponse,
   FillReport,
   ClickSearchResponse,
@@ -56,6 +57,9 @@ const SYNC_RETRY_MS = 30_000;
 const SYNC_DAYS_AHEAD = DAYS_AHEAD;
 // At most this many times a booking whose form never saved is closed and booked again without a person.
 const MAX_REBOOKS = 2;
+// How often the calendar is read again after the old visit of a move was cancelled.
+const CANCEL_CHECKS = 4;
+const CANCEL_CHECK_MS = 1500;
 const FORM_SETTLE_STEP_MS = 300;
 const FORM_SETTLE_MAX_MS = 3000;
 const SAVE_READ_WAITS = [1000, 1500, 2000, 2500, 3000, 4000, 5000];
@@ -70,7 +74,7 @@ const slotText = (s: { date: string; startTime: string; provider: string }) => `
 /** The panel button's words for a request's next run; messages name the same words. */
 export function nextLabel(r: PendingRequest, stage: Stage | undefined): string {
   const kind = taskKind(r);
-  if (kind === 'move_in_ehr') return "Confirm it's moved";
+  if (kind === 'move_in_ehr') return stage?.step === 'filled' ? "Confirm it's moved" : 'Move it in Eyefinity';
   if (kind === 'cancel_in_ehr') return "Confirm it's cancelled";
   if (kind === 'confirm_in_ehr') return `Set ${toConfirmationLabel(r)} in Eyefinity`;
   if (stage?.step === 'filled') return "Confirm it's saved";
@@ -94,6 +98,10 @@ const stop = (kind: Note['kind'], text: string) => new Stop({ kind, text });
 /** A stop where nothing was opened or saved, so the run may be tried again by itself. */
 class RetryStop extends Stop {}
 
+/** A note in the words of a move's own button: the booking's texts name the buttons of a new booking. A 'refill' note has its own button. */
+const inMoveWords = (note: Note, r: PendingRequest, stage: Stage | undefined): Note =>
+  taskKind(r) === 'move_in_ehr' && note.kind !== 'refill' ? { ...note, text: note.text.replace(/Confirm it's saved|Try again|Continue/g, nextLabel(r, stage)) } : note;
+
 /** The request with the slot a 'filled' stage was filled for: staff may have changed the slot since, and the visit is still at the old one. */
 const asFilled = (r: PendingRequest, stage: Stage | undefined): PendingRequest => (stage?.step === 'filled' && stage.slot ? { ...r, appointment: stage.slot } : r);
 
@@ -102,6 +110,8 @@ const snapshotOf = (r: PendingRequest): NonNullable<Stage['request']> => ({
   id: r.id,
   patient: { firstName: r.patient.firstName, lastName: r.patient.lastName, existingPatientId: r.patient.existingPatientId },
   appointment: { ...r.appointment },
+  // A move's visit is only done once the old one is gone, even when the request has left the list.
+  ...(taskKind(r) === 'move_in_ehr' ? { status: r.status, externalAppointmentId: r.externalAppointmentId, previousAppointment: r.previousAppointment } : {}),
 });
 const PRESS_UNKNOWN =
   "ChartFill was stopped while pressing Save, and the visit is not on the calendar, so it will not book it again by itself. Check Eyefinity. If the visit is not there, press Stop this booking in the ChartFill side panel, then start it again.";
@@ -358,7 +368,9 @@ export function createRunner(
   }
 
   /** The visit a 'filled' stage is looking for: the one the operator was asked to confirm (while it is still there), else the one that is new. */
-  function savedVisit(day: Appointment[], r: PendingRequest, stage: Stage | undefined): SavedMatch {
+  function savedVisit(calendar: Appointment[], r: PendingRequest, stage: Pick<Stage, 'before' | 'adopt'> | undefined): SavedMatch {
+    // A move's old visit is never the new one.
+    const day = taskKind(r) === 'move_in_ehr' ? calendar.filter((a) => a.appointmentId !== r.externalAppointmentId) : calendar;
     const adopted = stage?.adopt ? day.find((a) => a.appointmentId === stage.adopt && a.date === r.appointment.date && a.startTime === r.appointment.startTime) : undefined;
     if (adopted) return { ok: true, appointmentId: adopted.appointmentId, ...(typeof adopted.confirmed === 'boolean' ? { confirmed: adopted.confirmed } : {}) };
     return findSavedAppointment(day, r, stage?.before);
@@ -367,7 +379,62 @@ export function createRunner(
   /** The Confirmation Status the calendar showed, in the service's words; nothing when the calendar did not say. */
   const ehrConfirmation = (confirmed?: boolean) => (confirmed === undefined ? undefined : confirmed ? 'confirmed' : 'not_confirmed');
 
+  /**
+   * Cancels the old visit of a move in Eyefinity, once, and says why when it did not. Only when nothing changed: the desk
+   * still wants this same move, the new visit is on the calendar at its time, and the old one is where the move left it.
+   */
+  async function cancelOld(tabId: number, r: PendingRequest, newId: string, old: { date: string; startTime: string }): Promise<string | undefined> {
+    const was = r.previousAppointment;
+    if (!was || old.date !== was.date || old.startTime !== was.startTime) return 'It is not at the time it was moved from.';
+    const now = (await listPendingRequests(deps)).find((x) => x.id === r.id);
+    const same = (a: PendingRequest['appointment'], b: PendingRequest['appointment']) => a.date === b.date && a.startTime === b.startTime && a.provider === b.provider;
+    if (!now || taskKind(now) !== 'move_in_ehr' || now.externalAppointmentId !== r.externalAppointmentId || !same(now.appointment, r.appointment)) {
+      return 'The appointment was changed meanwhile.';
+    }
+    const booked = await findVisit(r, tabId, newId);
+    if (booked?.date !== r.appointment.date || booked.startTime !== r.appointment.startTime) return 'The new visit could not be seen on the calendar.';
+    await step(r.id, 'Cancelling the old visit…');
+    try {
+      const res = (await browser.tabs.sendMessage(tabId, {
+        type: 'CANCEL_VISIT',
+        appointmentId: r.externalAppointmentId!,
+        lastName: r.patient.lastName,
+        provider: was.provider,
+        date: was.date,
+        startTime: was.startTime,
+      })) as CancelVisitResponse | undefined;
+      return res ? (res.ok ? undefined : res.error) : 'Reload the Eyefinity page (F5).';
+    } catch (err) {
+      return friendly(err);
+    }
+  }
+
+  /**
+   * Reports a visit as in Eyefinity. A move with a new visit first has its old one cancelled, and is reported only once the
+   * calendar shows the old one is gone.
+   */
   async function markScheduled(r: PendingRequest, externalAppointmentId: string, confirmation?: 'not_confirmed' | 'confirmed') {
+    if (taskKind(r) === 'move_in_ehr' && r.externalAppointmentId && externalAppointmentId !== r.externalAppointmentId) {
+      const tabId = await eyefinityTabId();
+      let old = await findVisit(r, tabId, r.externalAppointmentId);
+      if (old) {
+        // The new visit was seen on the calendar: it is never booked a second time.
+        const stage = await stageOf(r.id);
+        if (stage) await setStage(r.id, { ...stage, savedAt: stage.savedAt ?? Date.now() });
+        const problem = await cancelOld(tabId, r, externalAppointmentId, old);
+        // Whatever the page answered, the calendar decides. Eyefinity may take a moment to drop the visit.
+        for (let i = 0; old && i < (problem ? 1 : CANCEL_CHECKS); i++) {
+          if (i) await sleep(CANCEL_CHECK_MS);
+          old = await findVisit(r, tabId, r.externalAppointmentId);
+        }
+        if (old) {
+          throw stop(
+            'info',
+            `The new visit is booked for ${slotText(r.appointment)}. The old one is still in Eyefinity on ${dayLabel(old.date)} at ${toEhrTime(old.startTime)}. ${problem ? `ChartFill did not cancel it: ${problem} ` : ''}Cancel it there, then press Confirm it's moved.`,
+          );
+        }
+      }
+    }
     await step(r.id, 'Marking it done…');
     await markRequestScheduled(r.id, externalAppointmentId, r.appointment, deps, confirmation);
     await setStage(r.id, null);
@@ -445,8 +512,8 @@ export function createRunner(
     const { pressing: _, ...stageNow } = (await stageOf(r.id)) ?? ({} as Partial<Stage>);
     if (stageNow.step) await setStage(r.id, { ...(stageNow as Stage), savedAt: Date.now() });
     const before = stageNow.before;
-    const matcher = (day: Parameters<typeof findSavedAppointment>[0]) => {
-      const found = findSavedAppointment(day, r, before);
+    const matcher = (day: Appointment[]) => {
+      const found = savedVisit(day, r, before && { before });
       return found.ok || found.reason === 'ambiguous' ? found : undefined;
     };
     let { hit, lastError } = await pollCalendar(r, tabId, matcher);
@@ -662,7 +729,7 @@ export function createRunner(
     }
     if (formType === 'newPatientForm') {
       // Add New Patient: only for a patient the desk did not find in Eyefinity; an existing chart must not get a twin.
-      if (r.patient.existingPatientId) throw stop('error', 'This patient is already in Eyefinity. Close this form and search for them in Add Appointment.');
+      if (r.patient.existingPatientId || taskKind(r) === 'move_in_ehr') throw stop('error', 'This patient is already in Eyefinity. Close this form and search for them in Add Appointment.');
       if (!r.patient.details) throw stop('error', 'No new-patient details on this booking. Ask the front desk to book it again as a new patient.');
       await step(r.id, 'Filling the patient form…');
       const filled = (await browser.tabs.sendMessage(tabId, {
@@ -806,53 +873,103 @@ export function createRunner(
   }
 
   /**
-   * Where a visit is now, by its Eyefinity id, over every day from today (or the request's day, if earlier) to 90 days after
-   * the later of the two and every provider: a visit moved to another day or provider is still booked. Stops with the reason
-   * when the read failed, so "gone" is never claimed from a partial read.
+   * Where a visit is now, by its Eyefinity id, over every day from today (or the earliest of the request's old and new days)
+   * to 90 days after the latest of them and every provider: a visit moved to another day or provider is still booked. A
+   * cancelled one is not. Stops with the reason when the read failed, so "gone" is never claimed from a partial read.
    */
-  async function findVisit(r: PendingRequest, tabId: number, appointmentId: string): Promise<{ date: string; startTime: string } | null> {
+  async function findVisit(r: PendingRequest, tabId: number, appointmentId: string): Promise<{ date: string; startTime: string; note?: string } | null> {
     await step(r.id, 'Looking for the visit in Eyefinity…');
-    const today = clinicDayKey(new Date());
-    const last = parseDateKey(r.appointment.date > today ? r.appointment.date : today)!;
+    const days = [clinicDayKey(new Date()), r.appointment.date, ...(r.previousAppointment ? [r.previousAppointment.date] : [])].sort();
+    const from = days[0]!;
+    const last = parseDateKey(days[days.length - 1]!)!;
     const to = toDateKey(new Date(last.getFullYear(), last.getMonth(), last.getDate() + FIND_VISIT_DAYS));
-    const from = r.appointment.date < today ? r.appointment.date : today;
     const res = (await browser.tabs.sendMessage(tabId, { type: 'FIND_VISIT', appointmentId, from, to })) as FindVisitResponse | undefined;
     if (!res) throw stop('error', 'Reload the Eyefinity page (F5), then try again.');
     if (!res.ok) throw stop('error', `Could not look for the visit in Eyefinity: ${res.error}`);
     return res.found;
   }
 
-  /** A move or cancel task: the operator changes the visit in Eyefinity; this checks the calendar and reports it. */
+  /** A cancel task: the operator cancels the visit in Eyefinity; this checks the calendar and reports it. */
   async function checkTask(r: PendingRequest) {
     await step(r.id, 'Reading the page…');
     const tabId = await eyefinityTabId();
     const day = await readDay(r, tabId);
-    if (taskKind(r) === 'move_in_ehr') {
-      const moved = findMovedAppointment(day, r);
-      if (moved.ok) {
-        // A new visit booked instead of moving the old one leaves the old one in Eyefinity.
-        if (r.externalAppointmentId && moved.appointmentId !== r.externalAppointmentId) {
-          const old = await findVisit(r, tabId, r.externalAppointmentId);
-          if (old) throw stop('error', `The old visit is still in Eyefinity on ${dayLabel(old.date)} at ${toEhrTime(old.startTime)}. Delete it there (or move it rather than book a new one), then press Confirm it's moved.`);
-        }
-        return await markScheduled(r, moved.appointmentId, ehrConfirmation(moved.confirmed));
-      }
-      throw stop(
-        moved.reason === 'ambiguous' ? 'error' : 'info',
-        moved.reason === 'ambiguous'
-          ? `Two visits for ${r.patient.firstName} ${r.patient.lastName} at ${toEhrTime(r.appointment.startTime)}. Delete the duplicate in Eyefinity, then press Confirm it's moved.`
-          : `Not moved yet. In Eyefinity, move it${r.previousAppointment ? ` from ${slotText(r.previousAppointment)}` : ''} to ${slotText(r.appointment)}, save, then press Confirm it's moved.`,
-      );
-    }
     if (stillBooked(day, r)) throw stop('info', `Still on the calendar. Cancel the ${slotText(r.appointment)} visit in Eyefinity, then press Confirm it's cancelled.`);
     // Moved in Eyefinity to another day or provider, the visit is not on this calendar but is still booked.
     if (r.externalAppointmentId) {
       const there = await findVisit(r, tabId, r.externalAppointmentId);
       if (there) throw stop('error', `This visit is still in Eyefinity on ${dayLabel(there.date)} at ${toEhrTime(there.startTime)}. Cancel it there, then press Confirm it's cancelled.`);
     }
+    // Cancelled halfway through a move: the new visit ChartFill booked may be in Eyefinity too.
+    const stage = await stageOf(r.id);
+    const slot = stage?.slot;
+    if (slot && (slot.date !== r.appointment.date || slot.startTime !== r.appointment.startTime || slot.provider !== r.appointment.provider)) {
+      const moved = { ...r, appointment: slot };
+      const others = (await readDay(moved, tabId)).filter((a) => a.appointmentId !== r.externalAppointmentId);
+      const booked = savedVisit(others, moved, stage);
+      if (booked.ok) {
+        const visit = others.find((a) => a.appointmentId === booked.appointmentId)!;
+        throw stop('error', `The new visit booked for the move is in Eyefinity on ${dayLabel(visit.date)} at ${toEhrTime(visit.startTime)}. Cancel it there too, then press Confirm it's cancelled.`);
+      }
+      if (booked.reason === 'ambiguous') {
+        throw stop('error', `Two new visits for ${r.patient.firstName} ${r.patient.lastName} on ${dayLabel(slot.date)}. Cancel them in Eyefinity, then press Confirm it's cancelled.`);
+      }
+    }
     await step(r.id, 'Marking it done…');
     await markRequestCancelled(r.id, deps);
     await setStage(r.id, null);
+  }
+
+  /** Takes the service's lease on a booking, so no second computer books it too. */
+  async function claim(r: PendingRequest, opts: { afterPatient?: boolean }) {
+    await step(r.id, 'Checking no other computer is booking it…');
+    await claimRequest(r.id, await clientId(), deps);
+    if (!opts.afterPatient) stopWatching();
+  }
+
+  /**
+   * A move: ChartFill books the new time as it books any visit, and only then is the old visit cancelled (markScheduled).
+   * Stopped halfway, the patient has two visits, never none.
+   */
+  async function moveTask(r: PendingRequest, opts: { afterPatient?: boolean }) {
+    await step(r.id, 'Reading the page…');
+    const tabId = await eyefinityTabId();
+    const stage = await stageOf(r.id);
+    // With the Add Appointment dialog open a booking is in progress, and the calendar cannot be switched under it.
+    const dialog = (await browser.tabs.sendMessage(tabId, { type: 'READ_APPT_SLOT' })) as ReadApptSlotResponse | undefined;
+    if (!dialog?.open) {
+      const day = await readDay(r, tabId);
+      const moved = findMovedAppointment(day, r);
+      // Moved by hand: the old visit itself is at the new time.
+      if (moved.ok && moved.appointmentId === r.externalAppointmentId) {
+        const twin = findSavedAppointment(day.filter((a) => a.appointmentId !== r.externalAppointmentId), r);
+        if (twin.ok || twin.reason === 'ambiguous') {
+          throw stop('error', `Two visits for ${r.patient.firstName} ${r.patient.lastName} at ${toEhrTime(r.appointment.startTime)}. Delete the duplicate in Eyefinity, then press ${nextLabel(r, stage)}.`);
+        }
+        // Booked at another time before the desk changed its mind (perhaps back to the old time): that visit must go first.
+        const filled = asFilled(r, stage);
+        if (filled !== r && (filled.appointment.date !== r.appointment.date || filled.appointment.startTime !== r.appointment.startTime)) {
+          const extra = savedVisit(await readDay(filled, tabId), filled, stage);
+          if (extra.ok || extra.reason === 'ambiguous') {
+            throw stop('error', `ChartFill booked ${slotText(filled.appointment)} before the time was changed, and that visit is still in Eyefinity. Cancel it there, then press ${nextLabel(r, stage)}.`);
+          }
+        }
+        stopWatching();
+        return await markScheduled(r, moved.appointmentId, ehrConfirmation(moved.confirmed));
+      }
+    }
+    await claim(r, opts);
+    // The visits noted before an unfinished try on another day say nothing about this one.
+    if (stage && stage.step !== 'filled' && stage.slot && stage.slot.date !== r.appointment.date) await setStage(r.id, null);
+    // The new visit carries the old one's note as Eyefinity has it now.
+    const old = r.externalAppointmentId ? await findVisit(r, tabId, r.externalAppointmentId) : null;
+    // Nothing booked yet and nothing left to move (cancelled there, or moved a moment ago and still listed): booking would add a visit.
+    if (r.externalAppointmentId && !old && !stage) {
+      throw stop('error', 'The visit to move is not in Eyefinity any more, so nothing was booked. If the patient still needs this time, cancel this move and book it as a new appointment.');
+    }
+    // The patient has a chart already: without the new-patient details, that form is never opened.
+    const { details: _, ...patient } = r.patient;
+    await fill({ ...r, patient, ...(old?.note ? { ehrNote: old.note } : {}) }, opts);
   }
 
   // Options for the next run of a request, set by the patient-form watcher.
@@ -923,10 +1040,10 @@ export function createRunner(
     try {
       const kind = taskKind(r);
       if (kind === 'approved') {
-        await step(id, 'Checking no other computer is booking it…');
-        await claimRequest(r.id, await clientId(), deps);
-        if (!opts.afterPatient) stopWatching();
+        await claim(r, opts);
         await fill(r, opts);
+      } else if (kind === 'move_in_ehr') {
+        await moveTask(r, opts);
       } else {
         stopWatching();
         await (kind === 'confirm_in_ehr' ? confirmTask(r) : checkTask(r));
@@ -946,7 +1063,8 @@ export function createRunner(
       await setRetry(id, null);
       const tries = count + 1;
       const again = err instanceof RetryStop ? nextLabel(r, await stageOf(id)) : '';
-      await setNote(id, err instanceof RetryStop ? { kind: 'error', text: `${text} ChartFill tried ${tries} times; press ${again} to try again.` } : err instanceof Stop ? err.note : { kind: 'error', text });
+      const note: Note = err instanceof Stop ? err.note : { kind: 'error', text };
+      await setNote(id, err instanceof RetryStop ? { kind: 'error', text: `${text} ChartFill tried ${tries} times; press ${again} to try again.` } : inMoveWords(note, r, await stageOf(id)));
       return false;
     }
   }
@@ -1097,7 +1215,7 @@ export function createRunner(
             // With no recorded `before`, the patient's other visits that day are what was there before this one.
             const before = stage?.before ?? patientVisitIds(day, filled).filter((v) => v !== saved.appointmentId);
             await setStage(id, { ...filledStage(filled, before), ...(stage?.adopt ? { adopt: stage.adopt } : {}) });
-            return await setNote(id, { kind: 'info', text: "This visit is saved in Eyefinity, so it was not stopped. Press Confirm it's saved." });
+            return await setNote(id, { kind: 'info', text: `This visit is saved in Eyefinity, so it was not stopped. Press ${nextLabel(r, await stageOf(id))}.` });
           }
           if (saved.reason === 'ambiguous') {
             return await setNote(id, {
@@ -1134,7 +1252,16 @@ export function createRunner(
           await claimRequest(id, await clientId(), deps);
         } catch (err) {
           if (err instanceof ClaimRefusedError) {
-            await setNote(id, { kind: 'error', text: 'ChartFill could not keep this booking: another computer took it, or it changed in the web app. Check Eyefinity for a duplicate, then press Continue.' });
+            let now: PendingRequest | undefined;
+            try {
+              now = (await listPendingRequests(deps)).find((x) => x.id === id);
+            } catch {
+              // Not known: the warning stands.
+            }
+            // A move the desk cancelled halfway keeps its stage for the cancel check, whose own note must not be replaced.
+            if (now && taskKind(now) === 'cancel_in_ehr') continue;
+            const note: Note = { kind: 'error', text: 'ChartFill could not keep this booking: another computer took it, or it changed in the web app. Check Eyefinity for a duplicate, then press Continue.' };
+            await setNote(id, now ? inMoveWords(note, now, stage) : note);
           }
         }
       }

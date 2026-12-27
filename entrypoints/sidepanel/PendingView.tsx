@@ -336,9 +336,9 @@ function PendingView({ settings, conn, onCount, onSettings }: { settings: Settin
                   </div>
                   <div className="name">{titleCase(`${r.patient.firstName} ${r.patient.lastName}`)}</div>
                   <div className="what">{r.appointment.type} · {r.appointment.provider}</div>
-                  {kind === 'approved' && stage && <Progress stage={stage} />}
+                  {(kind === 'approved' || kind === 'move_in_ehr') && stage && <Progress stage={stage} />}
                   {kind === 'move_in_ehr' && r.previousAppointment && (
-                    <div className="hint">Still at {slotText(r.previousAppointment)} in Eyefinity. Move it, save, then confirm.</div>
+                    <div className="hint">Still at {slotText(r.previousAppointment)}. ChartFill books the new time, then cancels the old visit.</div>
                   )}
                   {kind === 'cancel_in_ehr' && <div className="hint">Cancelled by the desk. Cancel it in Eyefinity, then confirm.</div>}
                   {kind === 'confirm_in_ehr' && <div className="hint">The desk set this visit {toConfirmationLabel(r)}. Eyefinity still shows the other status.</div>}
@@ -349,7 +349,7 @@ function PendingView({ settings, conn, onCount, onSettings }: { settings: Settin
                         Fill again
                       </button>
                     )}
-                    {kind === 'approved' && stage && (
+                    {(kind === 'approved' || kind === 'move_in_ehr') && stage && (
                       <button disabled={busyId !== null} onClick={() => void stopBooking(r)}>
                         Stop this booking
                       </button>

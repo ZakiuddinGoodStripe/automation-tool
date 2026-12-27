@@ -17,6 +17,7 @@ import { markRequestCancelled, markRequestScheduled } from '../api/pendingReques
 import { claimRequest } from '../api/claimRequest';
 import { ClaimRefusedError, SendAppointmentsError } from '../api/sendAppointments';
 import { createRunner, nextLabel } from './runner';
+import { findVisitById, toAppointment, toDateKey, type RawEvent } from '../appointments/appointments';
 import { RUN_LOG_KEY, RUN_STATE_KEY, STAGE_REQUESTS_KEY, STAGES_KEY, SYNC_JOB, SYNC_WIDE_JOB, type RunState } from './runState';
 import type { SendDeps } from '../api/sendAppointments';
 import type { SyncOutcome } from './calendarSync';
@@ -1167,33 +1168,6 @@ describe("runner move and cancel checks look beyond the request's slot", () => {
   describe("Confirm it's moved", () => {
     beforeEach(() => listPending.mockResolvedValue([move]));
 
-    it('stops when a new visit was booked and the old one is still in Eyefinity', async () => {
-      day = [visit('v2')];
-      find = { ok: true, found: { date: '2026-12-16', startTime: '10:00', resourceId: '8' } };
-      await run();
-      expect(finds()).toEqual([{ type: 'FIND_VISIT', appointmentId: 'v1', from: '2026-12-15', to: '2027-03-17' }]);
-      expect(markRequestScheduled).not.toHaveBeenCalled();
-      expect(stored().notes.r1).toEqual({
-        kind: 'error',
-        text: "The old visit is still in Eyefinity on Wed, Dec 16 at 10:00 AM. Delete it there (or move it rather than book a new one), then press Confirm it's moved.",
-      });
-    });
-
-    it('stops with the reason when the old visit could not be looked for', async () => {
-      day = [visit('v2')];
-      find = { ok: false, error: 'Eyefinity did not send the calendar.' };
-      await run();
-      expect(markRequestScheduled).not.toHaveBeenCalled();
-      expect(stored().notes.r1!.text).toContain('Eyefinity did not send the calendar.');
-    });
-
-    it('reports it moved when the new visit has another id and the old one is gone', async () => {
-      day = [visit('v2')];
-      await run();
-      expect(markRequestScheduled).toHaveBeenCalledTimes(1);
-      expect(vi.mocked(markRequestScheduled).mock.calls[0]![1]).toBe('v2');
-    });
-
     it('checks nothing more when the visit at the new slot is the same one', async () => {
       day = [visit('v1')];
       await run();
@@ -1743,3 +1717,399 @@ describe('runner wide sync job and server notes', () => {
   });
 });
 
+
+describe('runner moves a visit by booking the new slot itself', () => {
+  type Msg = { type: string; [k: string]: unknown };
+  let session: Record<string, unknown>;
+  let local: Record<string, unknown>;
+  let sent: Msg[];
+  let calendar: RawEvent[];
+  let dialog: { date: string; startTime: string } | null;
+  let findFails: boolean;
+  let results: { key: string; status: string }[];
+  let searchFound: number;
+  let listed: unknown[];
+
+  const OLD_NOTE = 'Bring glasses\nPayment: Cash\nReason: Blurry';
+  const slot = { type: 'Exam', provider: 'Dr P', date: '2026-12-17', startTime: '10:00', endTime: '10:30' };
+  const oldSlot = { ...slot, date: '2026-12-16', startTime: '09:00', endTime: '09:30' };
+  const move = {
+    id: 'r1',
+    status: 'move_in_ehr',
+    externalAppointmentId: 'v1',
+    patient: { firstName: 'Ann', lastName: 'Lee', dateOfBirth: '1990-01-02', details: { middleInitial: '', suffix: '', preferredName: '', addressLine2: '', birthSex: 'female', phoneType: 'mobile' } },
+    appointment: slot,
+    previousAppointment: oldSlot,
+    insurance: { payBy: 'cash' },
+    intake: { reasonForVisit: 'Something newer' },
+  };
+  const event = (id: string, date: string, time: string, over: Partial<RawEvent> = {}): RawEvent => {
+    const [y, m, d] = date.split('-').map(Number) as [number, number, number];
+    const [h, min] = time.split(':').map(Number) as [number, number];
+    return { id, PatientId: 5, FirstName: 'Ann', LastName: 'Lee', start_date: new Date(y, m - 1, d, h, min), end_date: new Date(y, m - 1, d, h, min + 30), text: '', resourceId: 1, ...over } as RawEvent;
+  };
+  const oldVisit = (date = oldSlot.date, time = oldSlot.startTime, over: Partial<RawEvent> = {}) => event('v1', date, time, { Note: OLD_NOTE, ...over } as Partial<RawEvent>);
+  let onCancel: () => { ok: boolean; error?: string } | undefined;
+  const removeOld = () => (calendar = calendar.filter((e) => String(e.id) !== 'v1'));
+  const count = (type: string) => sent.filter((m) => m.type === type).length;
+  const stored = () => session[RUN_STATE_KEY] as RunState;
+  const note = () => stored().notes.r1;
+  const stage = () => (local[STAGES_KEY] as Record<string, Record<string, unknown>> | undefined)?.r1;
+  const filledNote = () => (sent.find((m) => m.type === 'APPLY_FILL') as unknown as { response: { values: Record<string, string> } }).response.values['appointment.note'];
+  const reportedIds = () => vi.mocked(markRequestScheduled).mock.calls.map((c) => c[1]);
+
+  let runner: ReturnType<typeof createRunner>;
+  async function run() {
+    await runner.enqueue('r1');
+    await vi.advanceTimersByTimeAsync(60_000);
+  }
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-15T15:00:00Z'));
+    session = {};
+    local = {};
+    sent = [];
+    calendar = [oldVisit()];
+    dialog = null;
+    findFails = false;
+    onCancel = () => ({ ok: false, error: 'A dialog is open in Eyefinity.' });
+    results = [];
+    searchFound = 0;
+    listed = [move];
+    vi.mocked(markRequestScheduled).mockReset();
+    vi.mocked(markRequestCancelled).mockReset();
+    vi.mocked(claimRequest).mockReset();
+    listPending.mockReset();
+    listPending.mockImplementation(async () => listed);
+    vi.stubGlobal('browser', {
+      storage: {
+        session: {
+          get: async (k: string) => ({ [k]: session[k] }),
+          set: async (items: Record<string, unknown>) => void Object.assign(session, items),
+        },
+        local: {
+          get: async (k: string) => ({ [k]: local[k] }),
+          set: async (items: Record<string, unknown>) => void Object.assign(local, items),
+        },
+      },
+      tabs: {
+        query: async () => [{ id: 1, url: 'https://pm.eyefinity.com/x', active: true }],
+        sendMessage: async (_id: number, m: Msg) => {
+          sent.push(m);
+          switch (m.type) {
+            case 'CAPTURE_SCHEMA': return { ok: true, request: { formType: dialog ? 'newAppointmentForm' : 'other', captureId: 'c' } };
+            case 'READ_APPT_SLOT': {
+              if (!dialog) return { ok: true, open: false };
+              const [y, mo, d] = dialog.date.split('-');
+              return { ok: true, open: true, resource: 'Dr P', date: `${mo}/${d}/${y}`, time: '10:00 AM' };
+            }
+            case 'OPEN_SLOT': dialog = { date: m.date as string, startTime: m.startTime as string }; return { ok: true };
+            case 'APPLY_FILL': return { ok: true, report: { results, noData: [], notBound: [], labels: {} } };
+            case 'CLICK_SEARCH': return { ok: true, found: searchFound, rows: [] };
+            case 'READ_APPT_FIELDS': return { ok: true, open: true, type: 'Exam', typeValue: 'Exam', duration: '30 min.', durationValue: '30', time: '10:00 AM' };
+            case 'SET_CONFIRMATION': return { ok: true };
+            case 'PRESS_SAVE': calendar.push(event('v2', dialog!.date, dialog!.startTime)); dialog = null; return { ok: true };
+            case 'CLOSE_APPT_DIALOG': dialog = null; return { ok: true, wasOpen: true };
+            case 'READ_DAY': return { ok: true, appointments: calendar.map(toAppointment).filter((a) => a.date === m.date), areas: null };
+            case 'CANCEL_VISIT': return onCancel();
+            case 'FIND_VISIT': {
+              if (findFails) return { ok: false, error: 'Eyefinity did not send the calendar.' };
+              const day = (ymd: unknown) => new Date(`${ymd as string}T00:00:00`);
+              return findVisitById(async (from, to) => calendar.filter((e) => e.start_date >= from && e.start_date < to), m.appointmentId as string, day(m.from), day(m.to));
+            }
+          }
+          return undefined;
+        },
+      },
+    });
+    runner = createRunner({} as SendDeps, async () => ({ kind: 'sent' }));
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  const STILL_THERE =
+    "The new visit is booked for Thu, Dec 17 10:00 AM (Dr P). The old one is still in Eyefinity on Wed, Dec 16 at 9:00 AM. ChartFill did not cancel it: A dialog is open in Eyefinity. Cancel it there, then press Confirm it's moved.";
+
+  it('books the new slot, then stops without reporting while the old visit is still there', async () => {
+    await run();
+    expect(count('OPEN_SLOT')).toBe(1);
+    expect(count('PRESS_SAVE')).toBe(1);
+    expect(claimRequest).toHaveBeenCalledTimes(1);
+    expect(markRequestScheduled).not.toHaveBeenCalled();
+    expect(note()).toEqual({ kind: 'info', text: STILL_THERE });
+    expect(stage()).toMatchObject({ step: 'filled', savedAt: expect.any(Number) });
+    expect(nextLabel(move as never, stage() as never)).toBe("Confirm it's moved");
+  });
+
+  describe('cancelling the old visit', () => {
+    const cancelWorks = () => {
+      onCancel = () => {
+        removeOld();
+        return { ok: true };
+      };
+    };
+
+    it('cancels exactly the old visit after the new one is saved, then reports the move', async () => {
+      cancelWorks();
+      await run();
+      expect(sent.filter((m) => m.type === 'CANCEL_VISIT')).toEqual([
+        { type: 'CANCEL_VISIT', appointmentId: 'v1', lastName: 'Lee', provider: 'Dr P', date: '2026-12-16', startTime: '09:00' },
+      ]);
+      expect(sent.findIndex((m) => m.type === 'PRESS_SAVE')).toBeLessThan(sent.findIndex((m) => m.type === 'CANCEL_VISIT'));
+      expect(calendar.map((e) => e.id)).toEqual(['v2']);
+      expect(reportedIds()).toEqual(['v2']);
+      expect(note()).toBeUndefined();
+      expect(stage()).toBeUndefined();
+    });
+
+    it('waits for the calendar to drop it', async () => {
+      onCancel = () => {
+        setTimeout(removeOld, 2000);
+        return { ok: true };
+      };
+      await run();
+      expect(count('CANCEL_VISIT')).toBe(1);
+      expect(reportedIds()).toEqual(['v2']);
+    });
+
+    it('is not reported while the calendar still shows it, even when Yes was pressed', async () => {
+      onCancel = () => ({ ok: true });
+      await run();
+      expect(count('CANCEL_VISIT')).toBe(1);
+      expect(markRequestScheduled).not.toHaveBeenCalled();
+      expect(note()!.text).toContain('Dec 16 at 9:00 AM. Cancel it there');
+    });
+
+    it('believes the calendar when the page did not answer but the visit is gone', async () => {
+      onCancel = () => {
+        removeOld();
+        return undefined;
+      };
+      await run();
+      expect(reportedIds()).toEqual(['v2']);
+    });
+
+    it('tries again on the next press, without booking again', async () => {
+      await run();
+      cancelWorks();
+      await run();
+      expect(count('PRESS_SAVE')).toBe(1);
+      expect(reportedIds()).toEqual(['v2']);
+    });
+
+    it('cancels nothing when the desk changed the move while it was being booked', async () => {
+      cancelWorks();
+      listPending.mockImplementation(async () => (count('PRESS_SAVE') ? [{ ...move, appointment: oldSlot }] : listed));
+      await run();
+      expect(count('PRESS_SAVE')).toBe(1);
+      expect(count('CANCEL_VISIT')).toBe(0);
+      expect(calendar).toHaveLength(2);
+      expect(markRequestScheduled).not.toHaveBeenCalled();
+    });
+
+    it('cancels nothing when the old visit was moved to another time meanwhile', async () => {
+      await run();
+      cancelWorks();
+      sent = [];
+      calendar = [oldVisit('2026-12-18', '14:00'), ...calendar.filter((e) => String(e.id) !== 'v1')];
+      await run();
+      expect(count('CANCEL_VISIT')).toBe(0);
+      expect(note()!.text).toContain('It is not at the time it was moved from.');
+    });
+
+    it('never runs when the new visit was not saved', async () => {
+      cancelWorks();
+      results = [{ key: 'appointment.type', status: 'notReady' }];
+      await run();
+      expect(count('CANCEL_VISIT')).toBe(0);
+      expect(calendar.map((e) => e.id)).toEqual(['v1']);
+    });
+
+    it('never runs for an ordinary cancel', async () => {
+      cancelWorks();
+      listed = [{ ...move, status: 'cancel_in_ehr', appointment: oldSlot, previousAppointment: undefined }];
+      await run();
+      expect(count('CANCEL_VISIT')).toBe(0);
+    });
+  });
+
+  it('reports the new id once the old visit is gone, and never books a second one', async () => {
+    await run();
+    await run(); // still there
+    expect(note()).toEqual({ kind: 'info', text: STILL_THERE });
+    removeOld();
+    await run();
+    expect(reportedIds()).toEqual(['v2']);
+    expect(count('OPEN_SLOT')).toBe(1);
+    expect(count('PRESS_SAVE')).toBe(1);
+    expect(note()).toBeUndefined();
+    expect(stage()).toBeUndefined();
+  });
+
+  it('counts an old visit the calendar marks cancelled as gone', async () => {
+    await run();
+    calendar = [oldVisit(oldSlot.date, oldSlot.startTime, { text: '<div></div> Exam<br/>Cancelled' }), ...calendar.filter((e) => String(e.id) !== 'v1')];
+    await run();
+    expect(reportedIds()).toEqual(['v2']);
+  });
+
+  it('books nothing when the visit to move was already gone before it started', async () => {
+    calendar = [];
+    await run();
+    expect(count('OPEN_SLOT')).toBe(0);
+    expect(markRequestScheduled).not.toHaveBeenCalled();
+    expect(note()).toMatchObject({ kind: 'error', text: expect.stringContaining('not in Eyefinity any more, so nothing was booked') });
+  });
+
+  it('never counts an unreadable calendar as the old visit being gone', async () => {
+    await run();
+    removeOld();
+    findFails = true;
+    await run();
+    expect(markRequestScheduled).not.toHaveBeenCalled();
+    expect(note()!.text).toContain('Eyefinity did not send the calendar.');
+  });
+
+  it('opens nothing when the old note cannot be read', async () => {
+    findFails = true;
+    await run();
+    expect(count('OPEN_SLOT')).toBe(0);
+    expect(note()!.text).toContain('Eyefinity did not send the calendar.');
+  });
+
+  it('looks back to the old date when the visit moves earlier', async () => {
+    const before = { ...oldSlot, date: '2027-06-20' };
+    listed = [{ ...move, previousAppointment: before }];
+    calendar = [oldVisit(before.date)];
+    await run();
+    expect(sent.find((m) => m.type === 'FIND_VISIT')).toMatchObject({ from: '2026-12-15', to: toDateKey(new Date(2027, 5, 20 + 90)) });
+    expect(markRequestScheduled).not.toHaveBeenCalled();
+    expect(note()!.text).toContain('Sun, Jun 20');
+  });
+
+  it("uses the old visit's Eyefinity note as the whole note, with nothing appended", async () => {
+    await run();
+    expect(filledNote()).toBe(OLD_NOTE);
+  });
+
+  it('builds the usual note when the old visit has none', async () => {
+    calendar = [oldVisit(oldSlot.date, oldSlot.startTime, { Note: '' } as Partial<RawEvent>)];
+    await run();
+    expect(filledNote()).toBe('Payment: Cash\nReason: Something newer');
+  });
+
+  it('never opens the new-patient form, even when the search finds nobody', async () => {
+    results = [{ key: 'appointment.type', status: 'notReady' }];
+    await run();
+    expect(count('CLICK_SEARCH')).toBe(1);
+    expect(count('CLICK_NEW_PATIENT')).toBe(0);
+    expect(count('PRESS_SAVE')).toBe(0);
+    expect(note()).toEqual({ kind: 'info', text: 'Patient search filled. Pick the patient, then press Move it in Eyefinity.' });
+  });
+
+  it('carries on with the open dialog after the patient was picked, without reading another day under it', async () => {
+    results = [{ key: 'appointment.type', status: 'notReady' }];
+    await run();
+    results = [];
+    sent = [];
+    await run();
+    expect(count('OPEN_SLOT')).toBe(0);
+    expect(count('PRESS_SAVE')).toBe(1);
+    expect(filledNote()).toBe(OLD_NOTE);
+    expect(note()).toEqual({ kind: 'info', text: STILL_THERE });
+  });
+
+  it('on the same day, does not take the old visit for the new one', async () => {
+    const before = { ...slot, startTime: '09:00', endTime: '09:30' };
+    listed = [{ ...move, previousAppointment: before }];
+    calendar = [oldVisit(slot.date)];
+    await run();
+    expect(count('PRESS_SAVE')).toBe(1);
+    expect(markRequestScheduled).not.toHaveBeenCalled();
+    removeOld();
+    await run();
+    expect(reportedIds()).toEqual(['v2']);
+  });
+
+  it('only marks it done when the visit was moved by hand', async () => {
+    calendar = [oldVisit(slot.date, slot.startTime)];
+    await run();
+    expect(reportedIds()).toEqual(['v1']);
+    expect(claimRequest).not.toHaveBeenCalled();
+    expect(count('OPEN_SLOT')).toBe(0);
+  });
+
+  it('does not report it when the old one was moved by hand after the new one was booked', async () => {
+    await run();
+    calendar = [oldVisit(slot.date, slot.startTime), event('v2', slot.date, slot.startTime)];
+    await run();
+    expect(markRequestScheduled).not.toHaveBeenCalled();
+    expect(note()).toMatchObject({ kind: 'error', text: expect.stringContaining('Two visits') });
+  });
+
+  it('changed back to the old time after the new one was booked: names the extra visit, and is done once that is gone', async () => {
+    await run();
+    listed = [{ ...move, appointment: oldSlot }];
+    await run();
+    expect(markRequestScheduled).not.toHaveBeenCalled();
+    expect(note()).toEqual({
+      kind: 'error',
+      text: "ChartFill booked Thu, Dec 17 10:00 AM (Dr P) before the time was changed, and that visit is still in Eyefinity. Cancel it there, then press Confirm it's moved.",
+    });
+    calendar = [oldVisit()];
+    await run();
+    expect(reportedIds()).toEqual(['v1']);
+    expect(count('OPEN_SLOT')).toBe(1);
+  });
+
+  it('opens nothing when the claim is refused', async () => {
+    vi.mocked(claimRequest).mockRejectedValueOnce(new ClaimRefusedError('Another computer is booking this one.'));
+    await run();
+    expect(count('OPEN_SLOT')).toBe(0);
+    expect(note()).toEqual({ kind: 'error', text: 'Another computer is booking this one.' });
+  });
+
+  it('checks for the old visit too when the request has left the list', async () => {
+    await run();
+    listed = [];
+    await run();
+    expect(markRequestScheduled).not.toHaveBeenCalled();
+    expect(count('CANCEL_VISIT')).toBe(1); // the first run's only: a request that left the list never cancels a visit
+    expect(note()!.text).toContain('ChartFill did not cancel it: The appointment was changed meanwhile.');
+    removeOld();
+    await run();
+    expect(reportedIds()).toEqual(['v2']);
+  });
+
+  it('cancelled halfway: not reported cancelled while the new visit is in Eyefinity', async () => {
+    await run();
+    listed = [{ ...move, status: 'cancel_in_ehr', appointment: oldSlot, previousAppointment: undefined }];
+    removeOld();
+    await run();
+    expect(markRequestCancelled).not.toHaveBeenCalled();
+    expect(note()).toEqual({
+      kind: 'error',
+      text: "The new visit booked for the move is in Eyefinity on Thu, Dec 17 at 10:00 AM. Cancel it there too, then press Confirm it's cancelled.",
+    });
+    calendar = [];
+    await run();
+    expect(markRequestCancelled).toHaveBeenCalledTimes(1);
+    expect(stage()).toBeUndefined();
+  });
+
+  it('a refused renewal does not replace the note of a move that was cancelled', async () => {
+    await run();
+    listed = [{ ...move, status: 'cancel_in_ehr', appointment: oldSlot }];
+    vi.mocked(claimRequest).mockRejectedValue(new ClaimRefusedError('no'));
+    await runner.renewHeldClaims();
+    expect(note()).toEqual({ kind: 'info', text: STILL_THERE });
+  });
+
+  it('labels the button by how far the move got', () => {
+    expect(nextLabel(move as never, undefined)).toBe('Move it in Eyefinity');
+    expect(nextLabel(move as never, { step: 'opened' } as never)).toBe('Move it in Eyefinity');
+  });
+});

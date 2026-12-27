@@ -36,6 +36,7 @@ import {
   isSetConfirmationRequest,
   isPressSaveRequest,
   isPressScheduleRequest,
+  isCancelVisitRequest,
   isOpenVisitRequest,
   isCloseApptDialogRequest,
   type CloseApptDialogResponse,
@@ -276,6 +277,10 @@ export default defineContentScript({
       }
       if (isFindVisitRequest(message)) return relayEhr({ op: 'findVisit', find: { appointmentId: message.appointmentId, from: message.from, to: message.to } }, sendResponse);
       if (isCheckCalendarRequest(message)) return relayEhr({ op: 'checkPage' }, sendResponse);
+      if (isCancelVisitRequest(message)) {
+        const { appointmentId, lastName, provider, date, startTime } = message;
+        return relayEhr({ op: 'cancelVisit', cancel: { appointmentId, lastName, provider, date, startTime } }, sendResponse);
+      }
       if (isOpenVisitRequest(message)) return relayEhr({ op: 'openVisit', appointmentId: message.appointmentId }, sendResponse);
 
       if (isReadApptSlotRequest(message)) {

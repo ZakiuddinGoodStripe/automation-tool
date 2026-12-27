@@ -13,6 +13,7 @@ import {
   withProvider,
 } from '../src/appointments/appointments';
 import { readDayData } from '../src/calendar/readDay';
+import { cancelVisit, type VisitToCancel } from '../src/calendar/cancelVisit';
 import { dayShading, highlightStart, providerProblem, readOpenedTime, serverClash, slotStart, type DayArea } from '../src/calendar/openSlot';
 import { toEhrTime } from '../src/appointments/pendingRequests';
 import { createPageLock } from '../src/appointments/pageLock';
@@ -382,16 +383,48 @@ export default defineContentScript({
       await sleep(600); // the dialog loads the visit's details just after it shows
     }
 
+    /** Cancels one visit with the page's own Cancel Appointment (cancelVisit.ts has the checks). */
+    async function cancelOldVisit(v: VisitToCancel & { provider: string }): Promise<void> {
+      type Page = {
+        scheduler?: SchedulerLike;
+        jQuery?: (sel: string) => { data(key: string): unknown };
+        resetSelectedTimespan?(): void;
+        showCancelAppointmentConfirmation?(id: number | string): void;
+      };
+      const page = window as unknown as Page;
+      const { scheduler, jQuery } = page;
+      if (!scheduler?.getEvents || !jQuery || !page.showCancelAppointmentConfirmation) throw new Error('Eyefinity\'s Cancel Appointment is not on this page.');
+      const day = parseDateKey(v.date);
+      if (!day) throw new Error('The visit has no valid date.');
+      await cancelVisit(v, {
+        events: () => scheduler.getEvents(),
+        showDay: async () => {
+          await ensureProvider(v.provider, true);
+          const st = scheduler.getState();
+          if (day < st.min_date || day >= st.max_date) scheduler.setCurrentView(day, 'week');
+          await until(() => inFlight === 0, 8000);
+        },
+        askCancel: (id) => {
+          page.resetSelectedTimespan?.();
+          page.showCancelAppointmentConfirmation!(id);
+        },
+        askedId: () => jQuery('#confirmationModal').data('id'),
+        until,
+        sleep,
+      });
+    }
+
     // The runner's operations and the web app's reads share one page and one calendar view: one at a time.
     const pageLock = createPageLock();
 
     type EhrOp = {
       requestId: string;
-      op: 'status' | 'search' | 'verify' | 'openSlot' | 'openVisit' | 'readDay' | 'findVisit' | 'checkPage';
+      op: 'status' | 'search' | 'verify' | 'openSlot' | 'openVisit' | 'cancelVisit' | 'readDay' | 'findVisit' | 'checkPage';
       appointmentId?: string;
       slot?: { provider: string; date: string; startTime: string; endTime?: string };
       day?: { date: string; provider: string; switchProvider: boolean; whileDialogOpen?: boolean };
       find?: { appointmentId: string; from: string; to: string };
+      cancel?: VisitToCancel & { provider: string };
       query?: PatientQuery;
       patient?: { id: string; firstName: string; lastName: string; dateOfBirth: string };
     };
@@ -414,6 +447,10 @@ export default defineContentScript({
         } else if (parsed.op === 'openVisit' && parsed.appointmentId) {
           const visitId = parsed.appointmentId;
           await pageLock(() => openVisit(visitId));
+          replySearch({ requestId, ok: true });
+        } else if (parsed.op === 'cancelVisit' && parsed.cancel) {
+          const visit = parsed.cancel;
+          await pageLock(() => cancelOldVisit(visit));
           replySearch({ requestId, ok: true });
         } else if (parsed.op === 'readDay' && parsed.day) {
           const d = parsed.day;

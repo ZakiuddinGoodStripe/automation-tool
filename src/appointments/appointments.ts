@@ -143,7 +143,7 @@ export function clinicDayKey(d: Date): string {
   return new Intl.DateTimeFormat('en-CA', { timeZone: CLINIC_TZ, year: 'numeric', month: '2-digit', day: '2-digit' }).format(d);
 }
 
-const toTime = (d: Date) => `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+export const toTime = (d: Date) => `${pad(d.getHours())}:${pad(d.getMinutes())}`;
 
 /** Parses `YYYY-MM-DD` as a local date; null if malformed. */
 export function parseDateKey(key: string): Date | null {
@@ -364,7 +364,7 @@ export async function collectAppointments(
 }
 
 export type FindVisitResult =
-  | { ok: true; found: { date: string; startTime: string; resourceId: string | null } | null }
+  | { ok: true; found: { date: string; startTime: string; resourceId: string | null; note?: string } | null }
   | { ok: false; error: string };
 
 /**
@@ -397,7 +397,7 @@ export async function findVisitById(
     if (String(e.id) !== appointmentId || !isAppointment(e)) continue;
     const a = toAppointment(e);
     if (a.status.some((s) => /cancel/i.test(s))) continue;
-    return { ok: true, found: { date: a.date, startTime: a.startTime, resourceId: a.resourceId } };
+    return { ok: true, found: { date: a.date, startTime: a.startTime, resourceId: a.resourceId, ...(a.note ? { note: a.note } : {}) } };
   }
   return { ok: true, found: null };
 }

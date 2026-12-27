@@ -52,7 +52,15 @@ export type Stage = {
   step: 'opened' | 'patient' | 'filled';
   at: number;
   slot?: StageSlot;
-  request?: { id: string; patient: { firstName: string; lastName: string; existingPatientId?: string }; appointment: StageSlot };
+  request?: {
+    id: string;
+    patient: { firstName: string; lastName: string; existingPatientId?: string };
+    appointment: StageSlot;
+    /** A move only: what says the old visit must be gone before the new one is reported. */
+    status?: 'approved' | 'move_in_ehr' | 'cancel_in_ehr' | 'scheduled';
+    externalAppointmentId?: string;
+    previousAppointment?: StageSlot;
+  };
   adopt?: string;
   /** How many times ChartFill closed this booking's unsaved form and booked it again by itself. */
   rebooks?: number;

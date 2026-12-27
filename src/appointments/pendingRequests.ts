@@ -46,6 +46,8 @@ export interface PendingRequest {
     };
   };
   appointment: { type: string; provider: string; date: string; startTime: string; endTime: string; notes?: string };
+  /** A move only, set by the runner: the old visit's note as Eyefinity has it, used as the whole Appointment note. */
+  ehrNote?: string;
   /** How the patient pays, as the front desk took it when booking. */
   insurance?: {
     payBy: 'insurance' | 'cash';
@@ -111,7 +113,7 @@ const insuranceLine = (label: string, i?: { company: string; memberId: string })
  * calendar slot sets those), so they are not sent; the Pending card tells the operator which slot to open.
  */
 export function toFormValues(r: PendingRequest): Record<string, FieldValue> {
-  const note = [
+  const note = r.ehrNote ?? [
     r.appointment.notes?.trim(),
     ...paymentLines(r.insurance),
     r.intake?.reasonForVisit?.trim() && `Reason: ${r.intake.reasonForVisit.trim()}`,

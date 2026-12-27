@@ -332,7 +332,7 @@ export interface FindVisitRequest {
   to: string; // yyyy-mm-dd
 }
 export type FindVisitResponse =
-  | { ok: true; found: { date: string; startTime: string; resourceId: string | null } | null }
+  | { ok: true; found: { date: string; startTime: string; resourceId: string | null; note?: string } | null }
   | { ok: false; error: string };
 export const isFindVisitRequest = (m: unknown): m is FindVisitRequest => {
   const r = m as Record<string, unknown> | null;
@@ -507,6 +507,29 @@ export interface OpenVisitRequest {
 export type OpenVisitResponse = { ok: true } | { ok: false; error: string };
 export const isOpenVisitRequest = (m: unknown): m is OpenVisitRequest =>
   typeof m === 'object' && m !== null && (m as { type?: unknown }).type === 'OPEN_VISIT' && typeof (m as { appointmentId?: unknown }).appointmentId === 'string';
+
+/**
+ * Side panel -> Eyefinity tab: cancel the OLD visit of a move with Eyefinity's own Cancel Appointment. Sent only by the
+ * runner, once the new visit is on the calendar. `ok` means Yes was pressed; the calendar says whether it is gone.
+ */
+export interface CancelVisitRequest {
+  type: 'CANCEL_VISIT';
+  appointmentId: string;
+  lastName: string;
+  provider: string;
+  date: string; // yyyy-mm-dd
+  startTime: string; // HH:mm
+}
+export type CancelVisitResponse = { ok: true } | { ok: false; error: string };
+export const isCancelVisitRequest = (m: unknown): m is CancelVisitRequest => {
+  const r = m as Record<string, unknown> | null;
+  return (
+    typeof r === 'object' && r !== null && r.type === 'CANCEL_VISIT' &&
+    [r.appointmentId, r.lastName, r.provider].every((x) => typeof x === 'string' && x !== '') &&
+    typeof r.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(r.date) &&
+    typeof r.startTime === 'string' && /^\d{2}:\d{2}$/.test(r.startTime)
+  );
+};
 
 /** Web app -> background: open Eyefinity's calendar in its own window, or bring that window forward if it is already open. */
 export interface OpenEyefinityRequest {

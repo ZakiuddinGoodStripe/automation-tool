@@ -57,7 +57,7 @@ export interface ApplyOptions {
    * list from the diagnoses entered above, so it can lag a moment behind the field being enabled.
    */
   optionsWaitMs?: number;
-  /** Keys of drop-downs to set even when they hold another, non-empty value (a default the page chose itself). */
+  /** Keys of drop-downs and text boxes to set even when they hold another, non-empty value (a default the page chose itself, or a visit being changed). */
   overwrite?: string[];
   /** Called with each field's result as soon as it is known, so progress can be shown field by field. */
   onResult?: (result: FieldResult) => void;
@@ -381,7 +381,7 @@ export async function applyWrites(
 
     const text = toText(value);
     if (el.value === text) record({ ...base, status: 'unchanged', value: text });
-    else if (el.value.trim() !== '') record({ ...base, status: 'kept', value: el.value });
+    else if (el.value.trim() !== '' && !options.overwrite?.includes(key)) record({ ...base, status: 'kept', value: el.value });
     else {
       setNativeValue(el, text);
       notify(el);

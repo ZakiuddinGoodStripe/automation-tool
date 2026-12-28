@@ -41,7 +41,7 @@ export async function markRequestScheduled(
     body: {
       externalAppointmentId: externalAppointmentId.slice(0, 50),
       // Exactly as the extension read it, so the service can tell a slot staff changed meanwhile.
-      slot: { type: slot.type, provider: slot.provider, date: slot.date, startTime: slot.startTime, endTime: slot.endTime },
+      slot: { type: slot.type, provider: slot.provider, date: slot.date, startTime: slot.startTime, endTime: slot.endTime, ...(slot.notes !== undefined ? { notes: slot.notes } : {}) },
       ...(confirmation ? { confirmation } : {}),
     },
   });

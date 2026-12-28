@@ -100,6 +100,14 @@ describe('applyWrites', () => {
     expect(undo).toEqual([]);
   });
 
+  it('sets a filled text box only when its key is to be overwritten', async () => {
+    const doc = new JSDOM('<input id="t" value="9:00 AM">').window.document;
+    const time = [write('time', '#t', '10:00 AM')];
+    expect((await applyWrites(doc, time)).results[0]).toMatchObject({ status: 'kept', value: '9:00 AM' });
+    expect((await applyWrites(doc, time, { overwrite: ['time'] })).results[0]).toMatchObject({ status: 'filled', value: '10:00 AM' });
+    expect(doc.querySelector('input')!.value).toBe('10:00 AM');
+  });
+
   it('overwrites a drop-down that holds another value only when its key is listed in `overwrite`', async () => {
     const doc = docFromHtml(html);
     (doc.getElementById('selSet') as HTMLSelectElement).value = '2';

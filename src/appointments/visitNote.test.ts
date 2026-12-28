@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { composeNote, hasBlock, noteBlock } from './visitNote';
+import { composeNote, hasBlock, noteBlock, swapNoteLines } from './visitNote';
 
 describe('composeNote', () => {
   it('adds the block after what is there, or alone', () => {
@@ -30,5 +30,20 @@ describe('composeNote', () => {
     expect(composeNote('Follow up: abc\ndef', 'abc', 'abc\ndef')).toBe('Follow up: abc\ndef');
     expect(hasBlock('A\r\nFollow up: new ', noteBlock('new'))).toBe(true);
     expect(hasBlock('Follow up: newer', noteBlock('new'))).toBe(false);
+  });
+});
+
+describe('swapNoteLines', () => {
+  it('replaces the exam line where it stands and leaves the rest', () => {
+    expect(swapNoteLines('Asked by phone\r\nEye exam\nPayment: Cash', 'Eye exam\nBring glasses', 'Dry eye\nBring glasses')).toBe('Asked by phone\nDry eye\nPayment: Cash');
+  });
+  it('puts the line first when the old one is not there, once', () => {
+    expect(swapNoteLines('typed in Eyefinity', '', 'Dry eye')).toBe('Dry eye\ntyped in Eyefinity');
+    expect(swapNoteLines('Dry eye\ntyped in Eyefinity', '', 'Dry eye')).toBe('Dry eye\ntyped in Eyefinity');
+    expect(swapNoteLines('', '', 'Dry eye')).toBe('Dry eye');
+  });
+  it('changes nothing when the notes did not change, or the service did not say', () => {
+    expect(swapNoteLines('Eye exam\n', 'Eye exam', 'Eye exam')).toBe('Eye exam\n');
+    expect(swapNoteLines('Eye exam', undefined, 'Dry eye')).toBe('Eye exam');
   });
 });

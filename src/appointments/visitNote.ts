@@ -40,3 +40,22 @@ export function composeNote(current: string, written: string | null | undefined,
   if (!text) return newBlock;
   return text.endsWith('\n') ? text + newBlock : `${text}\n${newBlock}`;
 }
+
+/**
+ * A visit's note after the desk changed its exam type: `before` and `after` are the booking's own notes, and the line that
+ * differs (the exam's) is replaced where it stands, or put first when it is not there. The rest is never changed. Without
+ * `before` the service did not say what changed, so nothing is.
+ */
+export function swapNoteLines(text: string, before: string | undefined, after: string | undefined): string {
+  if (before === undefined) return text;
+  const split = (s: string) => lf(s).split('\n').map((l) => l.trimEnd()).filter(Boolean);
+  const [was, now] = [split(before), split(after ?? '')];
+  const gone = was.filter((l) => !now.includes(l));
+  const lines = lf(text).split('\n');
+  const added = now.filter((l) => !was.includes(l) && !lines.some((x) => x.trimEnd() === l));
+  const at = lines.findIndex((l) => gone.includes(l.trimEnd()));
+  const kept = lines.filter((l) => !gone.includes(l.trimEnd()));
+  if (at < 0 && !added.length) return text;
+  kept.splice(Math.max(at, 0), 0, ...added);
+  return kept.join('\n').trimEnd();
+}

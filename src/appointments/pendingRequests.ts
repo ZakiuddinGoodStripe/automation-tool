@@ -22,7 +22,8 @@ export interface PendingRequest {
   /** The Follow up page's note, and the text of it ChartFill last wrote into the visit's Appointment Note. */
   verificationNote?: string | null;
   noteInEhr?: string | null;
-  previousAppointment?: { type: string; provider: string; date: string; startTime: string; endTime: string };
+  /** Its `notes` are the booking's notes before the move (blank: none); absent when the service did not say. */
+  previousAppointment?: { type: string; provider: string; date: string; startTime: string; endTime: string; notes?: string };
   patient: {
     firstName: string;
     lastName: string;

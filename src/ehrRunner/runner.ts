@@ -18,7 +18,7 @@ import type {
   VerifyEhrPatientResponse,
   VisitNoteResponse,
 } from '../messages';
-import { composeNote, hasBlock, noteBlock, sameNote } from '../appointments/visitNote';
+import { composeNote, hasBlock, noteBlock, sameNote, swapNoteLines } from '../appointments/visitNote';
 import { ClaimRefusedError, type SendDeps } from '../api/sendAppointments';
 import { listPendingRequests, markEhrConfirmation, markRequestCancelled, markRequestScheduled, markVisitNote } from '../api/pendingRequests';
 import { claimRequest, clientId } from '../api/claimRequest';
@@ -34,6 +34,7 @@ import {
   stillBooked,
   taskKind,
   toConfirmationLabel,
+  toEhrDate,
   toEhrTime,
   toFormValues,
   toPatientFormValues,
@@ -152,6 +153,8 @@ function unsetField(r: PendingRequest, report: FillReport): string {
   return '';
 }
 
+const clockOf = (hhmm: string) => Number(hhmm.slice(0, 2)) * 60 + Number(hhmm.slice(3, 5));
+const minutesOf = (s: { startTime: string; endTime: string }) => clockOf(s.endTime) - clockOf(s.startTime);
 type FormNow = { type: string; typeValue: string; duration: string; durationValue: string; time: string };
 const normText = (s: string) => s.replace(/\s+/g, ' ').trim().toLowerCase();
 /** Which of Service type, Duration and Time show something other than the booking wants (the three that decide what is booked). */
@@ -397,7 +400,7 @@ export function createRunner(
    * Cancels the old visit of a move in Eyefinity, once, and says why when it did not. Only when nothing changed: the desk
    * still wants this same move, the new visit is on the calendar at its time, and the old one is where the move left it.
    */
-  async function cancelOld(tabId: number, r: PendingRequest, newId: string, old: { date: string; startTime: string }): Promise<string | undefined> {
+  async function cancelOld(tabId: number, r: PendingRequest, newId: string, old: { date: string; startTime: string; note?: string }): Promise<string | undefined> {
     const was = r.previousAppointment;
     if (!was || old.date !== was.date || old.startTime !== was.startTime) return 'It is not at the time it was moved from.';
     const now = (await listPendingRequests(deps)).find((x) => x.id === r.id);
@@ -407,8 +410,10 @@ export function createRunner(
     }
     const booked = await findVisit(r, tabId, newId);
     if (booked?.date !== r.appointment.date || booked.startTime !== r.appointment.startTime) return 'The new visit could not be seen on the calendar.';
-    await step(r.id, 'Cancelling the old visit…');
     try {
+      await closeLeftoverDialog(tabId);
+      await writeMovedNote(tabId, r, was, old.note ?? '', booked);
+      await step(r.id, 'Cancelling the old visit…');
       const res = (await browser.tabs.sendMessage(tabId, {
         type: 'CANCEL_VISIT',
         appointmentId: r.externalAppointmentId!,
@@ -421,6 +426,145 @@ export function createRunner(
     } catch (err) {
       return friendly(err);
     }
+  }
+
+  /**
+   * Writes "Rescheduled to <date> <time>" under the old visit's note, before it is cancelled. `booked` is the new visit as
+   * Eyefinity's calendar has it. Throws, with the old visit as it was, when the note cannot be saved.
+   */
+  async function writeMovedNote(tabId: number, r: PendingRequest, was: PendingRequest['appointment'], held: string, booked: { date: string; startTime: string }) {
+    const line = `Rescheduled to ${toEhrDate(booked.date)} ${toEhrTime(booked.startTime)}`;
+    if (hasBlock(held, line)) return;
+    const appointmentId = r.externalAppointmentId!;
+    const old = { ...r, appointment: was };
+    await readDay(old, tabId); // shows its day: a visit can only be opened from the calendar shown
+    await changeVisit(old, tabId, appointmentId, was, {
+      type: async () => {
+        await typeNote(tabId, await noteToType(old, tabId, held, (text) => (text.trim() ? `${text.trimEnd()}\n${line}` : line), "Confirm it's moved"));
+      },
+      saved: async () => hasBlock((await findVisit(old, tabId, appointmentId))?.note ?? '', line),
+      again: "Confirm it's moved",
+      what: 'the note',
+    });
+  }
+
+  /** Sets the open visit's whole note, and stops when Eyefinity does not hold it afterwards. */
+  async function typeNote(tabId: number, text: string) {
+    const set = (await browser.tabs.sendMessage(tabId, { type: 'VISIT_NOTE', set: text })) as VisitNoteResponse | undefined;
+    if (!set?.ok || !sameNote(set.value, text)) throw stop('error', 'Eyefinity did not take the note. Nothing was saved.');
+  }
+
+  /**
+   * Changes a visit that is in Eyefinity: opens it by its id, checks the dialog is that visit's (`at`), lets `type` fill it,
+   * presses Save once and waits until the calendar shows the change (`saved`). Before Save a failure closes the dialog, so
+   * nothing half-done stays open; after it, the dialog is left for a person.
+   */
+  async function changeVisit(
+    r: PendingRequest,
+    tabId: number,
+    appointmentId: string,
+    at: { provider: string; date: string; startTime: string },
+    { type, saved, again, what }: { type: () => Promise<void>; saved: () => Promise<boolean>; again: string; what: string },
+  ) {
+    await step(r.id, 'Opening the visit…');
+    const opened = (await browser.tabs.sendMessage(tabId, { type: 'OPEN_VISIT', appointmentId })) as OpenVisitResponse;
+    if (!opened.ok) throw stop('error', opened.error);
+    let pressed = false;
+    try {
+      const problem = dialogSlotProblem((await browser.tabs.sendMessage(tabId, { type: 'READ_APPT_SLOT' })) as ReadApptSlotResponse, at);
+      if (problem) throw stop('error', problem);
+      await type();
+      await step(r.id, 'Saving in Eyefinity…');
+      const res = (await browser.tabs.sendMessage(tabId, { type: 'PRESS_SAVE', form: 'appointment' })) as PressSaveResponse;
+      pressed = res.ok || res.pressed;
+      if (!res.ok && (!res.pressed || res.blocked)) throw stop('error', `${res.error} Then press ${again}.`);
+      const { hit, lastError } = await pollAfterSave(async () => ((await saved()) ? true : undefined));
+      if (hit) return await closeLeftoverDialog(tabId);
+      if (!res.ok) throw stop('error', `${res.error} Then press ${again}.`);
+      throw stop('info', `Saved, but Eyefinity does not show ${what} yet. Press ${again} in a moment.${lastError ? ` The last calendar read failed: ${lastError}` : ''}`);
+    } catch (err) {
+      if (!pressed) await closeLeftoverDialog(tabId);
+      throw err;
+    }
+  }
+
+  /**
+   * What the desk changed on a visit that stays on its day and that Eyefinity does not show yet. A type or length the desk
+   * did not change is never touched, whatever Eyefinity shows.
+   */
+  function visitChanges(r: PendingRequest, visit: Appointment) {
+    const [now, was] = [r.appointment, r.previousAppointment];
+    const minutes = minutesOf(now);
+    return {
+      time: visit.startTime !== now.startTime,
+      type: !!was && normText(was.type) !== normText(now.type) && normText(visit.appointmentType) !== normText(now.type),
+      length: !!was && minutesOf(was) !== minutes && visit.durationMinutes !== minutes,
+    };
+  }
+
+  /**
+   * A move within the day: the visit itself gets the new time, exam type and length, the way the desk does it by hand
+   * (double-click, change, Save). No second visit is made and nothing is cancelled, so a stopped run can simply run again.
+   */
+  async function editVisit(r: PendingRequest, tabId: number, day: Appointment[], visit: Appointment) {
+    const again = nextLabel(r, undefined);
+    const due = visitChanges(r, visit);
+    const was = r.previousAppointment;
+    if (due.time && was && visit.startTime !== was.startTime) {
+      throw stop('error', `This visit is at ${toEhrTime(visit.startTime)} in Eyefinity, not at ${toEhrTime(was.startTime)} where it was moved from. Nothing was changed. Check it there.`);
+    }
+    const start = clockOf(r.appointment.startTime);
+    const minutes = due.type || due.length ? minutesOf(r.appointment) : visit.durationMinutes;
+    const clash = day.find((a) => a.appointmentId !== visit.appointmentId && !a.status.some((s) => /cancel/i.test(s)) && clockOf(a.startTime) < start + minutes && clockOf(a.startTime) + a.durationMinutes > start);
+    if (clash) throw stop('error', `${toEhrTime(r.appointment.startTime)} is not free any more: Eyefinity has a visit at ${toEhrTime(clash.startTime)}. Nothing was changed. Pick another time.`);
+    const held = visit.note ?? '';
+    const reworded = (text: string) => swapNoteLines(text, was?.notes, r.appointment.notes);
+    const note = reworded(held);
+    await changeVisit(r, tabId, visit.appointmentId, { ...r.appointment, startTime: visit.startTime }, {
+      again,
+      what: 'the change',
+      type: async () => {
+        // The dialog loads the visit just after it opens: only once it shows what the calendar has may anything be typed.
+        await step(r.id, 'Reading the visit…');
+        const loaded = (f: FormNow) =>
+          !!f.type && (!visit.appointmentType || normText(f.type) === normText(visit.appointmentType)) && Number(f.durationValue || parseInt(f.duration, 10)) === visit.durationMinutes;
+        let form = await readForm(tabId);
+        for (let waited = 0; !loaded(form) && waited < NOTE_LOAD_MS; waited += FORM_SETTLE_STEP_MS) {
+          await sleep(FORM_SETTLE_STEP_MS);
+          form = await readForm(tabId);
+        }
+        if (!loaded(form)) throw stop('error', `The open visit is not as the calendar shows it, so nothing was changed. Check the visit in Eyefinity, then press ${again}.`);
+        const text = sameNote(note, held) ? null : await noteToType(r, tabId, held, reworded, again);
+        const captured = (await browser.tabs.sendMessage(tabId, { type: 'CAPTURE_SCHEMA' })) as CaptureSchemaResponse;
+        if (!captured.ok || captured.request.formType !== 'newAppointmentForm') throw stop('error', `Could not read the open visit. Nothing was saved. Press ${again}.`);
+        const { captureId } = captured.request;
+        // What the form must show at Save: the desk's changes, and the rest as it is.
+        const end = start + minutes;
+        const target: PendingRequest = {
+          ...r,
+          appointment: { ...r.appointment, type: due.type ? r.appointment.type : form.type, endTime: `${String(Math.floor(end / 60)).padStart(2, '0')}:${String(end % 60).padStart(2, '0')}` },
+        };
+        const want = toFormValues(target);
+        await step(r.id, 'Changing the visit…');
+        // One at a time: a new Service type brings its own Duration, which settleForm then sets again.
+        for (const key of [...(due.type ? ['appointment.type'] : []), ...(due.type || due.length ? ['appointment.duration'] : []), ...(due.time ? ['appointment.startTime'] : [])]) {
+          if (!want[key]) throw stop('error', `Eyefinity has no ${minutes}-minute Duration. Nothing was saved.`);
+          const set = (await browser.tabs.sendMessage(tabId, { type: 'APPLY_FILL', response: { captureId, values: { [key]: want[key]! } }, overwrite: [key] })) as ApplyFillResponse | undefined;
+          if (!set) throw stop('error', `Reload the Eyefinity page (F5), then press ${again}. Nothing was saved.`);
+          if (!set.ok) throw stop('error', set.error);
+        }
+        await settleForm(tabId, target, captureId);
+        if (text !== null) await typeNote(tabId, text);
+        await checkForm(tabId, target);
+      },
+      saved: async () => {
+        const now = (await readDayAfterSave(r, tabId)).find((a) => a.appointmentId === visit.appointmentId);
+        if (!now) return false;
+        const left = visitChanges(r, now);
+        return !left.time && !left.type && !left.length && (sameNote(note, held) || sameNote(now.note ?? '', note));
+      },
+    });
+    await markScheduled(r, visit.appointmentId, ehrConfirmation(visit.confirmed));
   }
 
   /**
@@ -886,7 +1030,7 @@ export function createRunner(
       const slot = (await browser.tabs.sendMessage(tabId, { type: 'READ_APPT_SLOT' })) as ReadApptSlotResponse;
       const problem = dialogSlotProblem(slot, r.appointment);
       if (problem) throw stop('error', problem);
-      const text = writeNote ? await noteToType(r, tabId, held, note, again) : '';
+      const text = writeNote ? await noteToType(r, tabId, held, (now) => composeNote(now, r.noteInEhr, note), again) : '';
       if (setRadio) {
         await step(r.id, `Setting ${label}…`);
         const conf = (await browser.tabs.sendMessage(tabId, { type: 'SET_CONFIRMATION', label })) as SetConfirmationResponse;
@@ -932,7 +1076,7 @@ export function createRunner(
    * The whole Appointment Note to type into the open dialog. The dialog loads the visit's details just after it opens, so it
    * must first show the note the calendar holds: nothing is ever written over a note that had not loaded.
    */
-  async function noteToType(r: PendingRequest, tabId: number, held: string, note: string, again: string): Promise<string> {
+  async function noteToType(r: PendingRequest, tabId: number, held: string, compose: (current: string) => string, again: string): Promise<string> {
     await step(r.id, 'Reading the note…');
     const read = async () => {
       const box = (await browser.tabs.sendMessage(tabId, { type: 'VISIT_NOTE' })) as VisitNoteResponse | undefined;
@@ -950,7 +1094,7 @@ export function createRunner(
     if (!sameNote(box.value, held)) {
       throw stop('error', `The Appointment Note in the open visit is not the one on the calendar, so nothing was written. Check the visit in Eyefinity, then press ${again}.`);
     }
-    const text = composeNote(box.value, r.noteInEhr, note);
+    const text = compose(box.value);
     if (box.maxLength > 0 && text.length > box.maxLength) {
       throw stop('error', `Eyefinity takes ${box.maxLength} characters in the Appointment Note and this would be ${text.length}. Nothing was saved. Shorten the note, then press ${again}.`);
     }
@@ -1013,8 +1157,9 @@ export function createRunner(
   }
 
   /**
-   * A move: ChartFill books the new time as it books any visit, and only then is the old visit cancelled (markScheduled).
-   * Stopped halfway, the patient has two visits, never none.
+   * A move. Within the visit's day (or an exam type change only) the visit itself is changed (editVisit). To another day,
+   * ChartFill books the new time as it books any visit, and only then is the old visit marked with its new date and
+   * cancelled (markScheduled). Stopped halfway, the patient has two visits, never none.
    */
   async function moveTask(r: PendingRequest, opts: { afterPatient?: boolean }) {
     await step(r.id, 'Reading the page…');
@@ -1025,6 +1170,13 @@ export function createRunner(
     if (!dialog?.open) {
       const day = await readDay(r, tabId);
       const moved = findMovedAppointment(day, r);
+      const here = day.find((a) => a.appointmentId === r.externalAppointmentId && !a.status.some((s) => /cancel/i.test(s)));
+      const due = here && visitChanges(r, here);
+      // Unless a new visit may have been booked for this move already: then that one is finished below.
+      if (here && due && (due.time || due.type || due.length) && stage?.step !== 'filled') {
+        await claim(r, opts);
+        return await editVisit(r, tabId, day, here);
+      }
       // Moved by hand: the old visit itself is at the new time.
       if (moved.ok && moved.appointmentId === r.externalAppointmentId) {
         const twin = findSavedAppointment(day.filter((a) => a.appointmentId !== r.externalAppointmentId), r);
@@ -1043,6 +1195,10 @@ export function createRunner(
         return await markScheduled(r, moved.appointmentId, ehrConfirmation(moved.confirmed));
       }
     }
+    // Its own day, but a dialog hides the calendar: booking a second visit would be wrong, and the dialog is not ChartFill's to close.
+    else if (stage?.step !== 'filled' && r.previousAppointment?.date === r.appointment.date && r.previousAppointment.provider === r.appointment.provider) {
+      throw stop('error', `A visit is open in Eyefinity. Save or close it, then press ${nextLabel(r, stage)}.`);
+    }
     await claim(r, opts);
     // The visits noted before an unfinished try on another day say nothing about this one.
     if (stage && stage.step !== 'filled' && stage.slot && stage.slot.date !== r.appointment.date) await setStage(r.id, null);
@@ -1054,7 +1210,7 @@ export function createRunner(
     }
     // The patient has a chart already: without the new-patient details, that form is never opened.
     const { details: _, ...patient } = r.patient;
-    await fill({ ...r, patient, ...(old?.note ? { ehrNote: old.note } : {}) }, opts);
+    await fill({ ...r, patient, ...(old?.note ? { ehrNote: swapNoteLines(old.note, r.previousAppointment?.notes, r.appointment.notes) } : {}) }, opts);
   }
 
   // Options for the next run of a request, set by the patient-form watcher.

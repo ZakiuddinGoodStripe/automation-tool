@@ -29,8 +29,12 @@ const norm = (s: string | undefined | null) => (s ?? '').replace(/\s+/g, ' ').tr
  * Throws, with nothing cancelled, whenever anything is not as expected. That the visit is gone is for the caller to check.
  */
 export async function cancelVisit(v: VisitToCancel, page: CancelPage, doc: Document = document): Promise<void> {
-  const openBox = () => [...doc.querySelectorAll('.modal')].some(shown);
-  if (!(await page.until(() => !openBox(), 3000))) throw new Error('A dialog is open in Eyefinity.');
+  const openBoxes = () => [...doc.querySelectorAll('.modal')].filter(shown);
+  const openBox = () => openBoxes().length > 0;
+  if (!(await page.until(() => !openBox(), 3000))) {
+    const names = openBoxes().map((m) => (m.querySelector('.modal-title')?.textContent ?? '').replace(/\s+/g, ' ').trim().slice(0, 60) || m.id || 'no title');
+    throw new Error(`A dialog is open in Eyefinity (${names.join(', ')}).`);
+  }
   await page.showDay();
   const find = () => page.events().find((e) => String(e.id) === v.appointmentId);
   if (!(await page.until(() => !!find(), 8000))) throw new Error('The visit is not on the calendar shown.');

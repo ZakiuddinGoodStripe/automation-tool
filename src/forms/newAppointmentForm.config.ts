@@ -15,7 +15,8 @@ import type { FormConfig } from './types';
  * - The search boxes have class hooks (`patientSearch_*`); their ids carry a counter (`ui-id-6_lastName`) that changes
  *   every time the dialog opens, so ids are never used here.
  * - `#appointmentTime` is 12-hour `h:mm AM/PM` with no leading zero (verified: "3:25 PM"). The slot fills it in already,
- *   so a differing value is kept and shown to the operator, never overwritten.
+ *   so a differing value is kept and shown to the operator, never overwritten, except when a saved visit is given a new
+ *   time (runner.ts, editVisit).
  */
 export const newAppointmentFormConfig: FormConfig = {
   formType: 'newAppointmentForm',

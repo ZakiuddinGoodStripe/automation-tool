@@ -17,6 +17,7 @@ import { markRequestCancelled, markRequestScheduled } from '../api/pendingReques
 import { claimRequest } from '../api/claimRequest';
 import { ClaimRefusedError, SendAppointmentsError } from '../api/sendAppointments';
 import { createRunner, nextLabel } from './runner';
+import { toEhrTime } from '../appointments/pendingRequests';
 import { findVisitById, toAppointment, toDateKey, type RawEvent } from '../appointments/appointments';
 import { RUN_LOG_KEY, RUN_STATE_KEY, STAGE_REQUESTS_KEY, STAGES_KEY, SYNC_JOB, SYNC_WIDE_JOB, type RunState } from './runState';
 import type { SendDeps } from '../api/sendAppointments';
@@ -1724,8 +1725,11 @@ describe('runner moves a visit by booking the new slot itself', () => {
   let local: Record<string, unknown>;
   let sent: Msg[];
   let calendar: RawEvent[];
-  let dialog: { date: string; startTime: string } | null;
+  /** The open dialog: an empty slot, or (`id`) a visit opened from the calendar, with what its form shows. */
+  let dialog: { date: string; startTime: string; id?: string; type?: string; minutes?: number; note?: string } | null;
   let findFails: boolean;
+  let bookings: number; // how often Save made a new visit
+  let stuck: string | null; // the form field Eyefinity does not take
   let results: { key: string; status: string }[];
   let searchFound: number;
   let listed: unknown[];
@@ -1749,6 +1753,15 @@ describe('runner moves a visit by booking the new slot itself', () => {
     return { id, PatientId: 5, FirstName: 'Ann', LastName: 'Lee', start_date: new Date(y, m - 1, d, h, min), end_date: new Date(y, m - 1, d, h, min + 30), text: '', resourceId: 1, ...over } as RawEvent;
   };
   const oldVisit = (date = oldSlot.date, time = oldSlot.startTime, over: Partial<RawEvent> = {}) => event('v1', date, time, { Note: OLD_NOTE, ...over } as Partial<RawEvent>);
+  /** A visit with its exam type on the card. */
+  const visitOf = (id: string, date: string, time: string, type: string, minutes: number): RawEvent => {
+    const e = event(id, date, time);
+    return { ...e, end_date: new Date(e.start_date.getTime() + minutes * 60_000), text: `<div></div> ${type}<br/>Scheduled` };
+  };
+  const to24 = (t: string) => {
+    const [, h, m, half] = /^(\d+):(\d+) ([AP])M$/.exec(t)!;
+    return `${String((Number(h) % 12) + (half === 'P' ? 12 : 0)).padStart(2, '0')}:${m}`;
+  };
   let onCancel: () => { ok: boolean; error?: string } | undefined;
   const removeOld = () => (calendar = calendar.filter((e) => String(e.id) !== 'v1'));
   const count = (type: string) => sent.filter((m) => m.type === type).length;
@@ -1773,6 +1786,8 @@ describe('runner moves a visit by booking the new slot itself', () => {
     calendar = [oldVisit()];
     dialog = null;
     findFails = false;
+    stuck = null;
+    bookings = 0;
     onCancel = () => ({ ok: false, error: 'A dialog is open in Eyefinity.' });
     results = [];
     searchFound = 0;
@@ -1802,14 +1817,45 @@ describe('runner moves a visit by booking the new slot itself', () => {
             case 'READ_APPT_SLOT': {
               if (!dialog) return { ok: true, open: false };
               const [y, mo, d] = dialog.date.split('-');
-              return { ok: true, open: true, resource: 'Dr P', date: `${mo}/${d}/${y}`, time: '10:00 AM' };
+              return { ok: true, open: true, resource: 'Dr P', date: `${mo}/${d}/${y}`, time: toEhrTime(dialog.startTime) };
             }
+            case 'OPEN_VISIT': {
+              const v = calendar.find((e) => String(e.id) === m.appointmentId)!;
+              const a = toAppointment(v);
+              dialog = { id: a.appointmentId, date: a.date, startTime: a.startTime, type: a.appointmentType, minutes: a.durationMinutes, note: a.note ?? '' };
+              return { ok: true };
+            }
+            case 'VISIT_NOTE':
+              if (m.set !== undefined) dialog!.note = m.set as string;
+              return { ok: true, value: dialog!.note, maxLength: -1 };
             case 'OPEN_SLOT': dialog = { date: m.date as string, startTime: m.startTime as string }; return { ok: true };
-            case 'APPLY_FILL': return { ok: true, report: { results, noData: [], notBound: [], labels: {} } };
+            case 'APPLY_FILL': {
+              const values = (m.response as { values: Record<string, string> }).values;
+              if (dialog?.id) {
+                const key = Object.keys(values)[0]!;
+                if (key === stuck) return { ok: true, report: { results, noData: [], notBound: [], labels: {} } };
+                // A Service type brings Eyefinity's own default Duration.
+                if (key === 'appointment.type') Object.assign(dialog, { type: values[key], minutes: 20 });
+                if (key === 'appointment.duration') dialog.minutes = parseInt(values[key]!, 10);
+                if (key === 'appointment.startTime') dialog.startTime = to24(values[key]!);
+              }
+              return { ok: true, report: { results, noData: [], notBound: [], labels: {} } };
+            }
             case 'CLICK_SEARCH': return { ok: true, found: searchFound, rows: [] };
-            case 'READ_APPT_FIELDS': return { ok: true, open: true, type: 'Exam', typeValue: 'Exam', duration: '30 min.', durationValue: '30', time: '10:00 AM' };
+            case 'READ_APPT_FIELDS':
+              if (dialog?.id) return { ok: true, open: true, type: dialog.type, typeValue: '1', duration: `${dialog.minutes} min.`, durationValue: String(dialog.minutes), time: toEhrTime(dialog.startTime) };
+              return { ok: true, open: true, type: 'Exam', typeValue: 'Exam', duration: '30 min.', durationValue: '30', time: '10:00 AM' };
             case 'SET_CONFIRMATION': return { ok: true };
-            case 'PRESS_SAVE': calendar.push(event('v2', dialog!.date, dialog!.startTime)); dialog = null; return { ok: true };
+            case 'PRESS_SAVE':
+              if (dialog!.id) {
+                const { id, date, startTime, type, minutes, note } = dialog!;
+                calendar = calendar.map((e) => (String(e.id) === id ? { ...visitOf(id!, date, startTime, type!, minutes!), Note: note!.replace(/\n/g, '&#10;') } : e));
+              } else {
+                bookings++;
+                calendar.push(event('v2', dialog!.date, dialog!.startTime));
+              }
+              dialog = null;
+              return { ok: true };
             case 'CLOSE_APPT_DIALOG': dialog = null; return { ok: true, wasOpen: true };
             case 'READ_DAY': return { ok: true, appointments: calendar.map(toAppointment).filter((a) => a.date === m.date), areas: null };
             case 'CANCEL_VISIT': return onCancel();
@@ -1836,7 +1882,7 @@ describe('runner moves a visit by booking the new slot itself', () => {
   it('books the new slot, then stops without reporting while the old visit is still there', async () => {
     await run();
     expect(count('OPEN_SLOT')).toBe(1);
-    expect(count('PRESS_SAVE')).toBe(1);
+    expect(bookings).toBe(1);
     expect(claimRequest).toHaveBeenCalledTimes(1);
     expect(markRequestScheduled).not.toHaveBeenCalled();
     expect(note()).toEqual({ kind: 'info', text: STILL_THERE });
@@ -1863,6 +1909,35 @@ describe('runner moves a visit by booking the new slot itself', () => {
       expect(reportedIds()).toEqual(['v2']);
       expect(note()).toBeUndefined();
       expect(stage()).toBeUndefined();
+    });
+
+    it('writes the new date on the old visit, as the calendar has it, before cancelling it', async () => {
+      let noteAtCancel = '';
+      onCancel = () => {
+        noteAtCancel = toAppointment(calendar.find((e) => e.id === 'v1')!).note!;
+        removeOld();
+        return { ok: true };
+      };
+      await run();
+      expect(noteAtCancel).toBe(`${OLD_NOTE}\nRescheduled to 12/17/2026 10:00 AM`);
+      expect(filledNote()).toBe(OLD_NOTE); // the new visit does not say it
+      expect(count('PRESS_SAVE')).toBe(2);
+      expect(reportedIds()).toEqual(['v2']);
+    });
+
+    it('does not cancel the old visit when its note could not be written, and writes it once on the next try', async () => {
+      cancelWorks();
+      const send = browser.tabs.sendMessage as (id: number, m: Msg) => Promise<unknown>;
+      let refuse = true;
+      browser.tabs.sendMessage = (async (id: number, m: Msg) => (refuse && m.type === 'OPEN_VISIT' ? { ok: false, error: 'A dialog is already open. Close it first.' } : send(id, m))) as never;
+      await run();
+      expect(count('CANCEL_VISIT')).toBe(0);
+      expect(markRequestScheduled).not.toHaveBeenCalled();
+      expect(note()!.text).toContain('ChartFill did not cancel it: A dialog is already open.');
+      refuse = false;
+      await run();
+      expect(count('CANCEL_VISIT')).toBe(1);
+      expect(reportedIds()).toEqual(['v2']);
     });
 
     it('waits for the calendar to drop it', async () => {
@@ -1896,7 +1971,7 @@ describe('runner moves a visit by booking the new slot itself', () => {
       await run();
       cancelWorks();
       await run();
-      expect(count('PRESS_SAVE')).toBe(1);
+      expect(bookings).toBe(1);
       expect(reportedIds()).toEqual(['v2']);
     });
 
@@ -1944,7 +2019,7 @@ describe('runner moves a visit by booking the new slot itself', () => {
     await run();
     expect(reportedIds()).toEqual(['v2']);
     expect(count('OPEN_SLOT')).toBe(1);
-    expect(count('PRESS_SAVE')).toBe(1);
+    expect(bookings).toBe(1);
     expect(note()).toBeUndefined();
     expect(stage()).toBeUndefined();
   });
@@ -1995,6 +2070,12 @@ describe('runner moves a visit by booking the new slot itself', () => {
     expect(filledNote()).toBe(OLD_NOTE);
   });
 
+  it('on another day, the new visit gets the new exam line in the copied note', async () => {
+    listed = [{ ...move, previousAppointment: { ...oldSlot, notes: 'Bring glasses' }, appointment: { ...slot, notes: 'Dry eye line' } }];
+    await run();
+    expect(filledNote()).toBe('Dry eye line\nPayment: Cash\nReason: Blurry');
+  });
+
   it('builds the usual note when the old visit has none', async () => {
     calendar = [oldVisit(oldSlot.date, oldSlot.startTime, { Note: '' } as Partial<RawEvent>)];
     await run();
@@ -2017,21 +2098,102 @@ describe('runner moves a visit by booking the new slot itself', () => {
     sent = [];
     await run();
     expect(count('OPEN_SLOT')).toBe(0);
-    expect(count('PRESS_SAVE')).toBe(1);
+    expect(bookings).toBe(1);
     expect(filledNote()).toBe(OLD_NOTE);
     expect(note()).toEqual({ kind: 'info', text: STILL_THERE });
   });
 
-  it('on the same day, does not take the old visit for the new one', async () => {
-    const before = { ...slot, startTime: '09:00', endTime: '09:30' };
-    listed = [{ ...move, previousAppointment: before }];
-    calendar = [oldVisit(slot.date)];
-    await run();
-    expect(count('PRESS_SAVE')).toBe(1);
-    expect(markRequestScheduled).not.toHaveBeenCalled();
-    removeOld();
-    await run();
-    expect(reportedIds()).toEqual(['v2']);
+  describe('within the same day', () => {
+    const was = { ...slot, startTime: '09:00', endTime: '09:30', notes: 'Exam line\nBring glasses' };
+    const only = () => toAppointment(calendar.find((e) => e.id === 'v1')!);
+    const typed = () => sent.filter((m) => m.type === 'APPLY_FILL').flatMap((m) => Object.keys((m.response as { values: object }).values));
+    beforeEach(() => {
+      listed = [{ ...move, previousAppointment: was, appointment: { ...slot, notes: was.notes } }];
+      calendar = [{ ...visitOf('v1', slot.date, '09:00', 'Exam', 30), Note: 'Exam line&#10;Bring glasses&#10;Payment: Cash' }];
+    });
+    const nothingSaved = () => {
+      expect(count('PRESS_SAVE')).toBe(0);
+      expect(only()).toMatchObject({ startTime: '09:00', appointmentType: 'Exam', durationMinutes: 30 });
+      expect(markRequestScheduled).not.toHaveBeenCalled();
+      expect(dialog).toBeNull();
+    };
+
+    it('changes only the time of the visit itself: no second visit, nothing cancelled', async () => {
+      await run();
+      expect(note()).toBeUndefined();
+      expect(typed()).toEqual(['appointment.startTime']);
+      expect(calendar).toHaveLength(1);
+      expect(only()).toMatchObject({ startTime: '10:00', appointmentType: 'Exam', durationMinutes: 30, note: 'Exam line\nBring glasses\nPayment: Cash' });
+      expect([count('OPEN_SLOT'), count('CANCEL_VISIT'), count('PRESS_SAVE')]).toEqual([0, 0, 1]);
+      expect(claimRequest).toHaveBeenCalledTimes(1);
+      expect(reportedIds()).toEqual(['v1']);
+    });
+
+    it('changes the exam type alone, with its length and its line in the note', async () => {
+      listed = [{ ...move, previousAppointment: was, appointment: { ...was, type: 'Dry Eye', endTime: '09:45', notes: 'Dry eye line\nBring glasses' } }];
+      await run();
+      expect(note()).toBeUndefined();
+      expect(only()).toMatchObject({ startTime: '09:00', appointmentType: 'Dry Eye', durationMinutes: 45, note: 'Dry eye line\nBring glasses\nPayment: Cash' });
+      expect(typed()).not.toContain('appointment.startTime');
+      expect(reportedIds()).toEqual(['v1']);
+    });
+
+    it('changes type and time together', async () => {
+      listed = [{ ...move, previousAppointment: was, appointment: { ...slot, type: 'Dry Eye', endTime: '10:45', notes: 'Dry eye line' } }];
+      await run();
+      expect(only()).toMatchObject({ startTime: '10:00', appointmentType: 'Dry Eye', durationMinutes: 45 });
+      expect(calendar).toHaveLength(1);
+    });
+
+    it('is done without opening anything when the visit already shows the change', async () => {
+      calendar = [visitOf('v1', slot.date, '10:00', 'Exam', 30)];
+      await run();
+      expect(count('OPEN_VISIT')).toBe(0);
+      expect(reportedIds()).toEqual(['v1']);
+    });
+
+    it('is not done when only the time was changed by hand and the exam type was not', async () => {
+      listed = [{ ...move, previousAppointment: was, appointment: { ...slot, type: 'Dry Eye', endTime: '10:45' } }];
+      calendar = [visitOf('v1', slot.date, '10:00', 'Exam', 30)];
+      await run();
+      expect(only()).toMatchObject({ appointmentType: 'Dry Eye', durationMinutes: 45 });
+      expect(reportedIds()).toEqual(['v1']);
+    });
+
+    it.each(['appointment.startTime', 'appointment.type'])('saves nothing when Eyefinity does not take %s', async (key) => {
+      stuck = key;
+      listed = [{ ...move, previousAppointment: was, appointment: { ...slot, type: 'Dry Eye', endTime: '10:45' } }];
+      await run();
+      nothingSaved();
+      expect(note()!.text).toContain('Save was not pressed');
+    });
+
+    it('may overlap its own old time, but never another visit', async () => {
+      listed = [{ ...move, previousAppointment: was, appointment: { ...slot, startTime: '09:15', endTime: '09:45' } }];
+      await run();
+      expect(only().startTime).toBe('09:15');
+      vi.mocked(markRequestScheduled).mockClear();
+      sent = [];
+      calendar = [visitOf('v1', slot.date, '09:00', 'Exam', 30), { ...visitOf('v7', slot.date, '09:40', 'Exam', 20), FirstName: 'Bo', PatientId: 9 }];
+      await run();
+      nothingSaved();
+      expect(count('OPEN_VISIT')).toBe(0);
+      expect(note()!.text).toContain('is not free any more');
+    });
+
+    it('changes nothing when the visit was moved in Eyefinity meanwhile', async () => {
+      calendar = [visitOf('v1', slot.date, '14:00', 'Exam', 30)];
+      await run();
+      expect(count('OPEN_VISIT')).toBe(0);
+      expect(note()!.text).toContain('not at 9:00 AM where it was moved from');
+    });
+
+    it('books no second visit when a dialog is open in Eyefinity', async () => {
+      dialog = { date: slot.date, startTime: '10:00' };
+      await run();
+      expect([count('APPLY_FILL'), count('PRESS_SAVE')]).toEqual([0, 0]);
+      expect(note()!.text).toContain('A visit is open in Eyefinity.');
+    });
   });
 
   it('only marks it done when the visit was moved by hand', async () => {

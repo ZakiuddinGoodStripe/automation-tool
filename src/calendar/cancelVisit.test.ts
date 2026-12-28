@@ -68,6 +68,11 @@ describe('cancelVisit', () => {
     expect(yes).not.toHaveBeenCalled();
   });
 
+  it('names the dialog that is in the way', async () => {
+    doc.querySelector('#addApptModal')!.classList.add('show');
+    await expect(cancelVisit(visit, page, doc)).rejects.toThrow('A dialog is open in Eyefinity (addApptModal).');
+  });
+
   it('answers No when the box is the Delete one', async () => {
     title = 'Delete Appointment';
     await expect(cancelVisit(visit, page, doc)).rejects.toThrow('does not know');

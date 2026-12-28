@@ -339,7 +339,7 @@ function PendingView({ settings, conn, onCount, onSettings }: { settings: Settin
                   <div className="what">{r.appointment.type} · {r.appointment.provider}</div>
                   {(kind === 'approved' || kind === 'move_in_ehr') && stage && <Progress stage={stage} />}
                   {kind === 'move_in_ehr' && r.previousAppointment && (
-                    <div className="hint">Still at {slotText(r.previousAppointment)}. ChartFill books the new time, then cancels the old visit.</div>
+                    <div className="hint">Still at {slotText(r.previousAppointment)}. {r.previousAppointment.date === r.appointment.date ? 'ChartFill changes this visit.' : 'ChartFill books the new day, then cancels the old visit.'}</div>
                   )}
                   {kind === 'cancel_in_ehr' && <div className="hint">Cancelled by the desk. Cancel it in Eyefinity, then confirm.</div>}
                   {kind === 'confirm_in_ehr' && !noteOnly && <div className="hint">The desk set this visit {toConfirmationLabel(r)}. Eyefinity still shows the other status.{noteBehind(r) && ' The Follow up note is written with it.'}</div>}

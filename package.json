@@ -23,7 +23,7 @@
   },
   "devDependencies": {
     "@types/jsdom": "^30.0.0",
-    "@types/react": "^19.2.14",
+    "@types/react": "^19.3.4",
     "@types/react-dom": "^19.2.3",
     "@wxt-dev/module-react": "^1.1.5",
     "jsdom": "^29.1.1",

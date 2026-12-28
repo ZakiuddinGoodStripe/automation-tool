@@ -495,10 +495,13 @@ export function createRunner(
   function visitChanges(r: PendingRequest, visit: Appointment) {
     const [now, was] = [r.appointment, r.previousAppointment];
     const minutes = minutesOf(now);
+    const held = visit.note ?? '';
     return {
       time: visit.startTime !== now.startTime,
       type: !!was && normText(was.type) !== normText(now.type) && normText(visit.appointmentType) !== normText(now.type),
       length: !!was && minutesOf(was) !== minutes && visit.durationMinutes !== minutes,
+      // Several exam types are one Eyefinity service: then only the exam's line in the note tells them apart.
+      note: !sameNote(swapNoteLines(held, was?.notes, now.notes), held),
     };
   }
 
@@ -534,7 +537,7 @@ export function createRunner(
           form = await readForm(tabId);
         }
         if (!loaded(form)) throw stop('error', `The open visit is not as the calendar shows it, so nothing was changed. Check the visit in Eyefinity, then press ${again}.`);
-        const text = sameNote(note, held) ? null : await noteToType(r, tabId, held, reworded, again);
+        const text = !due.note ? null : await noteToType(r, tabId, held, reworded, again);
         const captured = (await browser.tabs.sendMessage(tabId, { type: 'CAPTURE_SCHEMA' })) as CaptureSchemaResponse;
         if (!captured.ok || captured.request.formType !== 'newAppointmentForm') throw stop('error', `Could not read the open visit. Nothing was saved. Press ${again}.`);
         const { captureId } = captured.request;
@@ -561,7 +564,7 @@ export function createRunner(
         const now = (await readDayAfterSave(r, tabId)).find((a) => a.appointmentId === visit.appointmentId);
         if (!now) return false;
         const left = visitChanges(r, now);
-        return !left.time && !left.type && !left.length && (sameNote(note, held) || sameNote(now.note ?? '', note));
+        return !left.time && !left.type && !left.length && (!due.note || sameNote(now.note ?? '', note));
       },
     });
     await markScheduled(r, visit.appointmentId, ehrConfirmation(visit.confirmed));
@@ -1173,7 +1176,7 @@ export function createRunner(
       const here = day.find((a) => a.appointmentId === r.externalAppointmentId && !a.status.some((s) => /cancel/i.test(s)));
       const due = here && visitChanges(r, here);
       // Unless a new visit may have been booked for this move already: then that one is finished below.
-      if (here && due && (due.time || due.type || due.length) && stage?.step !== 'filled') {
+      if (here && due && (due.time || due.type || due.length || due.note) && stage?.step !== 'filled') {
         await claim(r, opts);
         return await editVisit(r, tabId, day, here);
       }

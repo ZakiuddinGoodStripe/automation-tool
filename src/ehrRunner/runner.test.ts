@@ -2138,6 +2138,14 @@ describe('runner moves a visit by booking the new slot itself', () => {
       expect(reportedIds()).toEqual(['v1']);
     });
 
+    it('writes the new exam line when both exam types are the same Eyefinity service', async () => {
+      listed = [{ ...move, previousAppointment: was, appointment: { ...was, notes: 'Dry eye line\nBring glasses' } }];
+      await run();
+      expect(typed()).toEqual([]);
+      expect(only()).toMatchObject({ startTime: '09:00', appointmentType: 'Exam', durationMinutes: 30, note: 'Dry eye line\nBring glasses\nPayment: Cash' });
+      expect(reportedIds()).toEqual(['v1']);
+    });
+
     it('changes type and time together', async () => {
       listed = [{ ...move, previousAppointment: was, appointment: { ...slot, type: 'Dry Eye', endTime: '10:45', notes: 'Dry eye line' } }];
       await run();

@@ -45,15 +45,23 @@ export async function cancelVisit(v: VisitToCancel, page: CancelPage, doc: Docum
   if (parseCard(event.text ?? '').status.some((s) => /checked\s*-?\s*(in|out)/i.test(s))) throw new Error('The patient is already checked in for it.');
 
   const box = () => doc.querySelector('#confirmationModal');
-  page.askCancel(event.id);
-  if (!(await page.until(() => shown(box()), 5000))) throw new Error('Eyefinity did not ask to confirm the cancel.');
-  await page.sleep(600); // a box still fading in ignores being closed
-  const isOurs = () => norm(box()?.querySelector('.modal-title')?.textContent) === 'cancel appointment' && String(page.askedId()) === v.appointmentId;
-  const yes = box()!.querySelector<HTMLButtonElement>('#btnYes');
-  if (!shown(box()) || !isOurs() || !yes || yes.disabled) {
-    box()!.querySelector<HTMLButtonElement>('#btnConfirmationModalCancel')?.click(); // "No": nothing is cancelled
-    throw new Error('Eyefinity asked something ChartFill does not know.');
+  // Bootstrap ignores hide() while a box fades in, and in a background tab the fade can outlast any wait here: the box would
+  // stay open after Yes. Without its fade class the box opens and closes at once.
+  const faded = box()?.classList.contains('fade');
+  if (faded) box()!.classList.remove('fade');
+  try {
+    page.askCancel(event.id);
+    if (!(await page.until(() => shown(box()), 5000))) throw new Error('Eyefinity did not ask to confirm the cancel.');
+    await page.sleep(600);
+    const isOurs = () => norm(box()?.querySelector('.modal-title')?.textContent) === 'cancel appointment' && String(page.askedId()) === v.appointmentId;
+    const yes = box()!.querySelector<HTMLButtonElement>('#btnYes');
+    if (!shown(box()) || !isOurs() || !yes || yes.disabled) {
+      box()!.querySelector<HTMLButtonElement>('#btnConfirmationModalCancel')?.click(); // "No": nothing is cancelled
+      throw new Error('Eyefinity asked something ChartFill does not know.');
+    }
+    yes.click();
+    if (!(await page.until(() => !openBox(), 8000))) throw new Error('Eyefinity did not close its question. Look at what it says.');
+  } finally {
+    if (faded) box()?.classList.add('fade');
   }
-  yes.click();
-  if (!(await page.until(() => !openBox(), 8000))) throw new Error('Eyefinity did not close its question. Look at what it says.');
 }

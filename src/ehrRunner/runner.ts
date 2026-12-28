@@ -1304,6 +1304,8 @@ export function createRunner(
       // A note typed on Follow up while this was being booked: the visit is there now, so it is written next. The note task
       // is another kind, so this happens once per finished booking and cannot loop.
       if (kind === 'approved' || kind === 'move_in_ehr') await queueNote(id).catch((err) => console.warn('ChartFill: could not look for a note to write', err));
+      // Seven days are synced often, 90 only hourly: without this the web app would list the old visit for up to an hour.
+      if (kind === 'move_in_ehr') await api.enqueueSync(true);
       return true;
     } catch (err) {
       const text = err instanceof Stop ? err.note.text : friendly(err);

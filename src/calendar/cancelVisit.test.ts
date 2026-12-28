@@ -20,7 +20,9 @@ describe('cancelVisit', () => {
   const no = vi.fn();
   const ev = (over: Partial<RawEvent> = {}): RawEvent => ({ id: 7, PatientId: 5, FirstName: 'Ann', LastName: 'Lee', start_date: new Date(2026, 11, 29, 10), end_date: new Date(2026, 11, 29, 10, 30), text: '', ...over });
   const box = () => doc.querySelector<HTMLElement>('#confirmationModal')!;
+  let fading: boolean; // Bootstrap 5 ignores hide() until the fade-in ends; in a background tab that can take very long
   const close = () => {
+    if (fading) return;
     box().classList.remove('show');
     box().style.display = 'none';
   };
@@ -32,6 +34,7 @@ describe('cancelVisit', () => {
     events = [ev()];
     title = 'Cancel Appointment';
     askedId = undefined;
+    fading = false;
     doc.querySelector('#btnYes')!.addEventListener('click', () => (yes(), close()));
     doc.querySelector('#btnConfirmationModalCancel')!.addEventListener('click', () => (no(), close()));
     page = {
@@ -53,6 +56,18 @@ describe('cancelVisit', () => {
     await cancelVisit(visit, page, doc);
     expect(page.askCancel).toHaveBeenCalledWith(7);
     expect(yes).toHaveBeenCalledTimes(1);
+  });
+
+  it('is not left with an open box when the tab is in the background', async () => {
+    const show = page.askCancel;
+    page.askCancel = (id) => {
+      show(id);
+      fading = box().classList.contains('fade'); // only a box with the fade class is animated
+    };
+    await cancelVisit(visit, page, doc);
+    expect(yes).toHaveBeenCalledTimes(1);
+    expect(box().classList.contains('show')).toBe(false);
+    expect(box().classList.contains('fade')).toBe(true); // the page's own box is as it was
   });
 
   it.each<[string, () => void]>([

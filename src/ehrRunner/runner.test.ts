@@ -1898,6 +1898,18 @@ describe('runner moves a visit by booking the new slot itself', () => {
       };
     };
 
+    it('sends the 90-day calendar after the move is reported, so the old visit leaves the web list at once', async () => {
+      cancelWorks();
+      const synced: number[] = [];
+      runner = createRunner({} as SendDeps, async (_watching, daysAhead) => {
+        expect(markRequestScheduled).toHaveBeenCalledTimes(1);
+        synced.push(daysAhead);
+        return { kind: 'sent' };
+      });
+      await run();
+      expect(synced).toEqual([90]);
+    });
+
     it('cancels exactly the old visit after the new one is saved, then reports the move', async () => {
       cancelWorks();
       await run();

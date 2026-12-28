@@ -65,6 +65,13 @@ describe('toAppointment', () => {
     expect(toAppointment({ ...event(), Confirmed: true }).confirmed).toBe(true);
     expect('confirmed' in toAppointment({ ...event(), Confirmed: undefined })).toBe(false);
   });
+  it("reads the calendar's encoded note as the open visit shows it", () => {
+    const note = (Note: string) => toAppointment({ ...event(), Note }).note;
+    expect(note('Existing Patient&#10;ID TEST-123&#13;&#10;Son&#39;s &amp; wife&#x27;s &quot;plan&quot;')).toBe('Existing Patient\nID TEST-123\r\nSon\'s & wife\'s "plan"');
+    // Decoded once only: these are the characters somebody typed.
+    expect(note('typed &amp;#10; and &amp;lt;b&amp;gt;')).toBe('typed &#10; and &lt;b&gt;');
+    expect(note('&#10;')).toBeNull();
+  });
   it('uses structured fields for names and times', () => {
     const a = toAppointment(event());
     expect(a).toMatchObject({

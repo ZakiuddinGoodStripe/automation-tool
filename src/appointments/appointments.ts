@@ -153,14 +153,13 @@ export function parseDateKey(key: string): Date | null {
   return toDateKey(d) === key ? d : null;
 }
 
+const ENTITIES: Record<string, string> = { nbsp: ' ', amp: '&', lt: '<', gt: '>', quot: '"' };
+
+/** Decoded in one pass, so a typed "&#10;" (sent as "&amp;#10;") stays as typed. */
 function decodeEntities(s: string): string {
-  return s
-    .replace(/&nbsp;/g, ' ')
-    .replace(/&amp;/g, '&')
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
-    .replace(/&quot;/g, '"')
-    .replace(/&#39;/g, "'");
+  return s.replace(/&(?:(nbsp|amp|lt|gt|quot)|#(\d{1,5})|#x([\da-f]{1,4}));/gi, (all, name?: string, dec?: string, hex?: string) =>
+    name ? (ENTITIES[name] ?? all) : String.fromCharCode(dec ? Number(dec) : parseInt(hex!, 16)),
+  );
 }
 
 /**
@@ -233,7 +232,8 @@ export function toAppointment(e: RawEvent): Appointment {
     startTime: toTime(e.start_date),
     endTime: toTime(e.end_date),
     durationMinutes: minutes,
-    note: e.Note?.trim() ? e.Note.trim() : null,
+    // The calendar sends the note HTML-encoded, line breaks as &#10;.
+    note: decodeEntities(e.Note ?? '').trim() || null,
     telehealth: Boolean(e.IsTelehealthEnabled),
     resourceId: e.resourceId === undefined ? null : String(e.resourceId),
     ...(typeof e.Confirmed === 'boolean' ? { confirmed: e.Confirmed } : {}),

@@ -15,6 +15,7 @@ import { markEhrConfirmation, markRequestScheduled, markVisitNote } from '../api
 import { createRunner, nextLabel } from './runner';
 import { RUN_STATE_KEY, STAGES_KEY, type RunState } from './runState';
 import type { SendDeps } from '../api/sendAppointments';
+import { toAppointment } from '../appointments/appointments';
 import type { PendingRequest } from '../appointments/pendingRequests';
 
 const appointment = { type: 'Exam', provider: 'Dr P', date: '2026-12-10', startTime: '09:00', endTime: '09:30' };
@@ -41,6 +42,9 @@ describe('runner: a scheduled visit that is behind', () => {
   let loads: string | null; // what the box shows, when not the visit's note
   let maxLength: number;
 
+  /** The visit's note as the calendar gives it (line breaks as &#10;), read the way the page bridge reads it. */
+  const calendarNote = () =>
+    toAppointment({ id: 'v9', start_date: new Date(2026, 11, 10, 9), end_date: new Date(2026, 11, 10, 9, 30), Note: visit.note.replace(/&/g, '&amp;').replace(/\n/g, '&#10;') }).note;
   const count = (type: string) => sent.filter((m) => m.type === type).length;
   const stored = () => session[RUN_STATE_KEY] as RunState;
   const note = () => stored().notes.r1?.text;
@@ -87,7 +91,7 @@ describe('runner: a scheduled visit that is behind', () => {
             case 'READ_DAY':
               return { ok: true, areas: null, appointments: [{ appointmentId: 'v9', patientId: null, firstName: 'Ann', lastName: 'Lee', date: '2026-12-10', startTime: '09:00', status: [], confirmed: visit.confirmed }] };
             case 'FIND_VISIT':
-              return { ok: true, found: { date: '2026-12-10', startTime: '09:00', ...(visit.note ? { note: visit.note.trim() } : {}) } };
+              return { ok: true, found: { date: '2026-12-10', startTime: '09:00', ...(calendarNote() ? { note: calendarNote()! } : {}) } };
             case 'OPEN_VISIT':
               dialog = { note: loads ?? visit.note, confirmed: visit.confirmed };
               return { ok: true };
@@ -128,6 +132,17 @@ describe('runner: a scheduled visit that is behind', () => {
     expect(markEhrConfirmation).not.toHaveBeenCalled();
     expect(markVisitNote).toHaveBeenCalledWith('r1', 'Call first\nBring glasses', expect.anything());
     expect(note()).toBeUndefined();
+  });
+
+  it('adds the note under a booking note of several lines', async () => {
+    const booked = 'Comprehensive Exam - Existing Patient - Insurance\nDoes not wear glasses or contacts\nMedical insurance: Medicare Part B, ID TEST-123';
+    visit.note = booked;
+    request = { ...scheduled, verificationNote: 'verification done' };
+    await run();
+    expect(note()).toBeUndefined();
+    expect(visit.note).toBe(`${booked}\nFollow up: verification done`);
+    expect(count('PRESS_SAVE')).toBe(1);
+    expect(markVisitNote).toHaveBeenCalledWith('r1', 'verification done', expect.anything());
   });
 
   it('never touches the radio of a visit made in Eyefinity, whatever it shows', async () => {

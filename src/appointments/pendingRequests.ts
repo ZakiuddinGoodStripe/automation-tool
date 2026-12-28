@@ -116,9 +116,13 @@ const insuranceLine = (label: string, i?: { company: string; memberId: string })
  * calendar slot sets those), so they are not sent; the Pending card tells the operator which slot to open.
  */
 export function toFormValues(r: PendingRequest): Record<string, FieldValue> {
+  const typed = r.appointment.notes?.trim() ?? '';
+  // The booking form writes the plans and the supplement into the notes itself: those lines are not said twice.
+  const said = (line: string) =>
+    (line.startsWith('Insurance: ') && /^(Medical|Vision) insurance: /m.test(typed)) || (line.startsWith('Supplement plan: ') && /^Supplement: /m.test(typed));
   const note = r.ehrNote ?? [
-    r.appointment.notes?.trim(),
-    ...paymentLines(r.insurance),
+    typed,
+    ...paymentLines(r.insurance).filter((line) => !said(line)),
     r.intake?.reasonForVisit?.trim() && `Reason: ${r.intake.reasonForVisit.trim()}`,
     insuranceLine('Medical', r.intake?.medicalInsurance),
     insuranceLine('Vision', r.intake?.visionInsurance),

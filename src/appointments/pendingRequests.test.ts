@@ -57,6 +57,18 @@ describe('the payment in the appointment note', () => {
       ['Insurance: Medicare Part B (medical), Member ID 1333324', 'Supplement plan: AARP Plan G', 'Reason: Annual exam', 'Vision: VSP X1'].join('\n'),
     );
   });
+  it('does not repeat a plan or supplement the desk notes already say', () => {
+    const typed = 'Does not wear glasses or contacts\nMedical insurance: Medicare Part B, ID 1333324\nSupplement: AARP Plan G';
+    const note = (notes: string, i: PendingRequest['insurance'] = insured) =>
+      toFormValues({ ...req, intake: undefined, insurance: i, appointment: { ...req.appointment, notes } })['appointment.note'];
+    expect(note(typed)).toBe(typed);
+    expect(note('Vision insurance: VSP', { ...insured, supplementary: '' })).toBe('Vision insurance: VSP');
+    // Another policyholder is said nowhere else, so that line stays.
+    const holder = { isPatient: false, firstName: 'Bo', lastName: 'Lee', dateOfBirth: '1950-02-02' };
+    expect(note(typed, { ...insured, policyholder: holder })).toBe(`${typed}\nPolicyholder: Bo Lee, born 02/02/1950`);
+    // Not in the notes (a plan not on our list, or the desk removed the line): still written once.
+    expect(note('Bring glasses')).toBe('Bring glasses\nInsurance: Medicare Part B (medical), Member ID 1333324\nSupplement plan: AARP Plan G');
+  });
   it('names another policyholder, and says Cash for self-pay', () => {
     expect(paymentLines({ ...insured, supplementary: '', policyholder: { isPatient: false, firstName: 'Bo', lastName: 'Lee', dateOfBirth: '1950-02-02' } })).toEqual([
       'Insurance: Medicare Part B (medical), Member ID 1333324',

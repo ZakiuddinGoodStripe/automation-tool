@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { CheckCalendarResponse, FetchPendingRequestsResponse, StopEhrTaskResponse } from '@/src/messages';
 import { isShortcutMessage } from '@/src/messages';
-import { nearestDay, taskKind, toConfirmationLabel, toEhrTime, type PendingRequest } from '@/src/appointments/pendingRequests';
+import { confirmationDue, nearestDay, noteBehind, taskKind, toConfirmationLabel, toEhrTime, type PendingRequest } from '@/src/appointments/pendingRequests';
 import { nextLabel } from '@/src/ehrRunner/runner';
 import { EMPTY_RUN_STATE, readRunState, RUN_STATE_KEY, STAGES_KEY, isSyncJob, type RunState, type Stage } from '@/src/ehrRunner/runState';
 import type { Settings } from '@/src/settings/settings';
@@ -320,6 +320,7 @@ function PendingView({ settings, conn, onCount, onSettings }: { settings: Settin
               const note = run.notes[r.id];
               const stage = stages[r.id];
               const kind = kindOf(r);
+              const noteOnly = kind === 'confirm_in_ehr' && !confirmationDue(r) && noteBehind(r);
               const current = r.id === currentId;
               const busy = busyId === r.id;
               const queued = run.queue.includes(r.id);
@@ -332,7 +333,7 @@ function PendingView({ settings, conn, onCount, onSettings }: { settings: Settin
                     </span>
                     {kind === 'move_in_ehr' && <Chip kind="warn" icon="alert">Move in Eyefinity</Chip>}
                     {kind === 'cancel_in_ehr' && <Chip kind="warn" icon="alert">Cancel in Eyefinity</Chip>}
-                    {kind === 'confirm_in_ehr' && <Chip kind="warn" icon="alert">{toConfirmationLabel(r)} in Eyefinity</Chip>}
+                    {kind === 'confirm_in_ehr' && <Chip kind="warn" icon="alert">{noteOnly ? 'Note for Eyefinity' : `${toConfirmationLabel(r)} in Eyefinity`}</Chip>}
                   </div>
                   <div className="name">{titleCase(`${r.patient.firstName} ${r.patient.lastName}`)}</div>
                   <div className="what">{r.appointment.type} · {r.appointment.provider}</div>
@@ -341,7 +342,8 @@ function PendingView({ settings, conn, onCount, onSettings }: { settings: Settin
                     <div className="hint">Still at {slotText(r.previousAppointment)}. ChartFill books the new time, then cancels the old visit.</div>
                   )}
                   {kind === 'cancel_in_ehr' && <div className="hint">Cancelled by the desk. Cancel it in Eyefinity, then confirm.</div>}
-                  {kind === 'confirm_in_ehr' && <div className="hint">The desk set this visit {toConfirmationLabel(r)}. Eyefinity still shows the other status.</div>}
+                  {kind === 'confirm_in_ehr' && !noteOnly && <div className="hint">The desk set this visit {toConfirmationLabel(r)}. Eyefinity still shows the other status.{noteBehind(r) && ' The Follow up note is written with it.'}</div>}
+                  {noteOnly && <div className="hint">The Follow up note changed. The visit's Appointment Note in Eyefinity does not have it yet.</div>}
                   <div className="row">
                     <button className="primary" disabled={busyId !== null} onClick={() => start(r)}>{nextLabel(r, stage)}</button>
                     {note?.kind === 'refill' && (

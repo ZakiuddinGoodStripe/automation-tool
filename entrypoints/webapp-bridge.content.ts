@@ -11,6 +11,8 @@ import {
   isUnlinkSessionRequest,
   isOpenEyefinityRequest,
   isReadEhrDayRequest,
+  isReadPatientRequest,
+  type ReadPatientResponse,
   isSearchEhrPatientsRequest,
   type BookInEhrResponse,
   type SyncCalendarNowResponse,
@@ -116,6 +118,18 @@ export default defineContentScript({
           .sendMessage(request)
           .then((response: ReadEhrDayResponse) => post({ type: 'READ_DAY_RESULT', id: data.id, response }))
           .catch(() => post({ type: 'READ_DAY_RESULT', id: data.id, response: { ok: false, error: noAnswer() } }));
+        return;
+      }
+      if (data.type === 'READ_PATIENT') {
+        const request = { type: 'READ_PATIENT', patientId: (data as { patientId?: unknown }).patientId };
+        if (!isReadPatientRequest(request)) {
+          post({ type: 'READ_PATIENT_RESULT', id: data.id, response: { ok: false, error: 'The request was malformed.' } });
+          return;
+        }
+        browser.runtime
+          .sendMessage(request)
+          .then((response: ReadPatientResponse) => post({ type: 'READ_PATIENT_RESULT', id: data.id, response }))
+          .catch(() => post({ type: 'READ_PATIENT_RESULT', id: data.id, response: { ok: false, error: noAnswer() } }));
         return;
       }
       // What the extension remembers of a visit's exam fill, and taking the saved mark back.

@@ -1,14 +1,14 @@
 import type { PendingRequest } from '../appointments/pendingRequests';
 import { call, prepare, rejectToken, SendAppointmentsError, type SendDeps } from './sendAppointments';
 
-const LIST_PATH = '/api/appointment-requests?status=approved,move_in_ehr,cancel_in_ehr,confirm_in_ehr';
+const LIST_PATH = '/api/appointment-requests?status=approved,move_in_ehr,cancel_in_ehr,confirm_in_ehr,note_in_ehr';
 const scheduledPath = (id: string) => `/api/appointment-requests/${encodeURIComponent(id)}/scheduled`;
 const cancelledPath = (id: string) => `/api/appointment-requests/${encodeURIComponent(id)}/cancelled`;
 const ehrConfirmationPath = (id: string) => `/api/appointment-requests/${encodeURIComponent(id)}/ehr-confirmation`;
 
 /**
  * What waits to be done in the EHR, by appointment day and time: bookings to create, visits to move, visits to cancel,
- * and visits whose Confirmation Status there must change.
+ * and visits whose Confirmation Status there must change or whose note is behind.
  * Uses the same service and Extension sign-in as the calendar sync.
  */
 export async function listPendingRequests(deps: SendDeps): Promise<PendingRequest[]> {
@@ -69,4 +69,14 @@ export async function markEhrConfirmation(id: string, confirmation: 'not_confirm
   if (res.status === 404) throw new SendAppointmentsError('The service no longer has this request.');
   if (res.status === 409) throw new SendAppointmentsError('The service says this visit was moved or cancelled meanwhile. Press Refresh.');
   if (!res.ok) throw new SendAppointmentsError(`The service did not accept the update (HTTP ${res.status}). Eyefinity is changed; press the button again.`);
+}
+
+/** Tells the service this note text (blank: removed) is now in the visit's Appointment Note. Safe to repeat. */
+export async function markVisitNote(id: string, note: string, deps: SendDeps): Promise<void> {
+  const target = await prepare(deps);
+  const res = await call(target, `/api/appointment-requests/${encodeURIComponent(id)}/ehr-visit-note`, deps, { method: 'POST', body: { note } });
+  await rejectToken(res, deps);
+  if (res.status === 404) throw new SendAppointmentsError('The service no longer has this request.');
+  if (res.status === 409) throw new SendAppointmentsError('The service says this visit was moved or cancelled meanwhile. Press Refresh.');
+  if (!res.ok) throw new SendAppointmentsError(`The service did not accept the note (HTTP ${res.status}). Eyefinity is changed; press the button again.`);
 }

@@ -10,7 +10,7 @@ export interface PendingRequest {
   /**
    * What ChartFill has to do: approved = put it into the EHR; move_in_ehr = the desk moved a visit already in the EHR
    * (`previousAppointment` is where it still is); cancel_in_ehr = the desk cancelled a visit that is in the EHR;
-   * scheduled = in the EHR, but its Confirmation Status there must change (see `taskKind`). Absent from older services, which only listed approved ones.
+   * scheduled = in the EHR, but its Confirmation Status there must change, or its note is behind (see `taskKind`). Absent from older services, which only listed approved ones.
    */
   status?: 'approved' | 'move_in_ehr' | 'cancel_in_ehr' | 'scheduled';
   /** The EHR's id, once it is in the EHR. */
@@ -19,6 +19,9 @@ export interface PendingRequest {
   confirmation?: 'not_confirmed' | 'confirmed';
   /** The Confirmation Status the EHR has, as ChartFill last set it. A listed 'scheduled' visit differs from `confirmation`. */
   ehrConfirmation?: 'not_confirmed' | 'confirmed';
+  /** The Follow up page's note, and the text of it ChartFill last wrote into the visit's Appointment Note. */
+  verificationNote?: string | null;
+  noteInEhr?: string | null;
   previousAppointment?: { type: string; provider: string; date: string; startTime: string; endTime: string };
   patient: {
     firstName: string;
@@ -137,7 +140,7 @@ export function toFormValues(r: PendingRequest): Record<string, FieldValue> {
 
 export type TaskKind = 'approved' | 'move_in_ehr' | 'cancel_in_ehr' | 'confirm_in_ehr';
 
-/** What ChartFill has to do. A visit already in the EHR is only listed when its Confirmation Status there must change. */
+/** What ChartFill has to do. A visit already in the EHR is only listed when its Confirmation Status or note there must change. */
 export function taskKind(r: PendingRequest): TaskKind {
   return r.status === 'scheduled' ? 'confirm_in_ehr' : (r.status ?? 'approved');
 }
@@ -145,6 +148,16 @@ export function taskKind(r: PendingRequest): TaskKind {
 /** The Confirmation Status radio to tick. Only an explicit "confirmed" is Confirmed: an older service that sends nothing gets Not Confirmed. */
 export function toConfirmationLabel(r: PendingRequest): 'Not Confirmed' | 'Confirmed' {
   return r.confirmation === 'confirmed' ? 'Confirmed' : 'Not Confirmed';
+}
+
+/** The visit's Confirmation Status in the EHR must change. A visit made in Eyefinity has no `ehrConfirmation`: never touched. */
+export function confirmationDue(r: PendingRequest): boolean {
+  return !!r.ehrConfirmation && !!r.confirmation && r.ehrConfirmation !== r.confirmation;
+}
+
+/** The Follow up note was changed since it was last written into the visit. */
+export function noteBehind(r: PendingRequest): boolean {
+  return (r.verificationNote ?? '') !== (r.noteInEhr ?? '');
 }
 
 /** "5551112222" -> "(555) 111-2222", the form's own mask. Anything that is not 10 digits is passed through as typed. */
@@ -183,8 +196,9 @@ export function toPatientFormValues(r: PendingRequest): Record<string, FieldValu
     'newPatient.birthSex': d.birthSex === 'male' ? 'M' : 'F',
     'newPatient.referredBy': d.referredBy?.trim() ?? '',
     'newPatient.language': d.language?.trim() ?? '',
-    'newPatient.race': d.race?.trim() ?? '',
-    'newPatient.ethnicity': d.ethnicity?.trim() ?? '',
+    // Not asked any more; Eyefinity wants both.
+    'newPatient.race': d.race?.trim() || 'Declined to Specify',
+    'newPatient.ethnicity': d.ethnicity?.trim() || 'Declined to Specify',
     'newPatient.preferredContact': d.preferredContact ? d.preferredContact.charAt(0).toUpperCase() + d.preferredContact.slice(1) : '',
   };
   return Object.fromEntries(Object.entries(values).filter(([, v]) => v));

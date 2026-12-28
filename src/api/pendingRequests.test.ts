@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { listPendingRequests, markRequestCancelled, markRequestScheduled } from './pendingRequests';
+import { listPendingRequests, markRequestCancelled, markRequestScheduled, markVisitNote } from './pendingRequests';
 import { DEFAULT_SETTINGS } from '../settings/settings';
 import type { SendDeps } from './sendAppointments';
 
@@ -26,7 +26,7 @@ describe('listPendingRequests', () => {
     const list = await listPendingRequests(deps(f));
     expect(list).toEqual([{ id: 'r1' }]);
     const [url, init] = f.mock.calls[0] as unknown as [string, RequestInit];
-    expect(url).toBe('https://svc.example/api/appointment-requests?status=approved,move_in_ehr,cancel_in_ehr,confirm_in_ehr');
+    expect(url).toBe('https://svc.example/api/appointment-requests?status=approved,move_in_ehr,cancel_in_ehr,confirm_in_ehr,note_in_ehr');
     expect((init.headers as Record<string, string>).Authorization).toBe('Bearer tok');
   });
 
@@ -66,5 +66,16 @@ describe('markRequestCancelled', () => {
     expect(url).toBe('https://svc.example/api/appointment-requests/r1/cancelled');
     expect(init.method).toBe('POST');
     await expect(markRequestCancelled('x', deps(async () => json({}, 409)))).rejects.toThrow('no longer waiting');
+  });
+});
+
+describe('markVisitNote', () => {
+  it('posts the exact text written, blank included', async () => {
+    const f = vi.fn(async () => new Response('{}', { status: 200 }));
+    await markVisitNote('r1', '', deps(f));
+    const [url, init] = f.mock.calls[0] as unknown as [string, RequestInit];
+    expect(url).toBe('https://svc.example/api/appointment-requests/r1/ehr-visit-note');
+    expect(init.method).toBe('POST');
+    expect(JSON.parse(init.body as string)).toEqual({ note: '' });
   });
 });

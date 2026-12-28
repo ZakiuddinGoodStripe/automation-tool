@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { describe, expect, it } from 'vitest';
-import { planUpdate, readChart, saveButton, writeChart, type Chart, type PatientUpdate } from './chart';
+import { declinedFills, planUpdate, readChart, saveButton, writeChart, type Chart, type PatientUpdate } from './chart';
 
 const box = (name: string, value: string) => `<input id="patientDemographicsControl_${name}" value="${value}">`;
 function page(values: Partial<Record<string, string>> = {}, race = 'White') {
@@ -79,5 +79,82 @@ describe('the chart page', () => {
     expect(input.value).toBe('(555) 999-0000');
     expect(changes).toBe(1);
     expect((document.getElementById('patientDemographicsControl_isBadPhonePrimary') as HTMLInputElement).checked).toBe(false);
+  });
+});
+
+const full = (opts: { sex?: string; dob?: boolean } = {}) => {
+  page();
+  const select = (name: string, options: string[], on = '', extra = '') =>
+    `<select id="patientDemographicsControl_${name}" ${extra}><option value="">Select</option>${options.map((o, i) => `<option value="${i + 1}" ${o === on ? 'selected' : ''}>${o}</option>`).join('')}</select>`;
+  document.body.insertAdjacentHTML(
+    'beforeend',
+    (opts.dob === false ? '' : box('dateOfBirth', '1/2/1980')) +
+      (opts.sex ?? '<input type="radio" name="x_sex" value="M"><input type="radio" name="x_sex" value="F" checked>') +
+      select('primaryPhoneType', ['Mobile', 'Home', 'Work'], 'Home') +
+      select('referral', ['Friend', 'Internet Search']) +
+      select('preferredLanguage', ['English', 'Spanish; Castilian'], 'English') +
+      select('communicationPreference', ['Email', 'Mail', 'Phone']) +
+      select('ethnicity', ['Declined to Specify']),
+  );
+  return readChart(document)!;
+};
+
+describe('the other chart fields', () => {
+  it('reads them, blank as "", and a missing control as null without losing the chart', () => {
+    expect(full()).toMatchObject({ dateOfBirth: '1980-01-02', birthSex: 'female', phoneType: 'home', referredBy: '', language: 'English', preferredContact: '', ethnicity: '' });
+    expect(page()).toMatchObject({ phone: '(555) 111-2222', dateOfBirth: null, birthSex: null, phoneType: null, referredBy: null, language: null, preferredContact: null, ethnicity: null });
+    // Two sex groups: neither is guessed.
+    const two = '<input type="radio" name="x_sex" value="M"><input type="radio" name="x_sex" value="F"><input type="radio" name="y_sex" value="M">';
+    expect(full({ sex: two }).birthSex).toBeNull();
+    expect(full({ sex: '<select id="patientDemographicsControl_gender"><option value="1" selected>Male</option></select>' }).birthSex).toBe('male');
+  });
+
+  it('writes over blank or the value seen, by the exact option, and nothing else', () => {
+    const language = update('language', { text: 'English' }, { text: 'Spanish; Castilian' });
+    expect(planUpdate(full(), language)).toEqual({ kind: 'write', values: [['language', 'Spanish; Castilian']] });
+    expect(planUpdate(full(), update('referred_by', { text: '' }, { text: 'friend' }))).toEqual({ kind: 'write', values: [['referredBy', 'Friend']] });
+    expect(planUpdate(full(), update('referred_by', { text: '' }, { text: 'Newspaper' }))).toEqual({ kind: 'needs_you', note: `Eyefinity's Referred By list has no "Newspaper". Choose it there yourself.` });
+    expect(planUpdate(full(), update('phone_type', { text: 'mobile' }, { text: 'work' })).kind).toBe('needs_you'); // Home there now
+    expect(planUpdate(full(), update('phone_type', { text: 'mobile' }, { text: 'home' }))).toEqual({ kind: 'already' });
+    expect(planUpdate(full(), update('birth_sex', { text: 'female' }, { text: 'male' }))).toEqual({ kind: 'write', values: [['birthSex', 'Male']] });
+    expect(planUpdate(full(), update('date_of_birth', { text: '1980-01-02' }, { text: '1981-03-04' }))).toEqual({ kind: 'write', values: [['dateOfBirth', '03/04/1981']] });
+    expect(planUpdate(full(), update('date_of_birth', { text: '1970-01-01' }, { text: '1981-03-04' })).kind).toBe('needs_you');
+    expect(planUpdate(full({ dob: false }), update('date_of_birth', { text: '' }, { text: '1981-03-04' })).kind).toBe('needs_you');
+  });
+
+  it('changes a name only from the one seen', () => {
+    const name = update('name', { firstName: 'Ann', lastName: 'Lee' }, { firstName: 'Anne', lastName: 'Lee' });
+    expect(planUpdate(page(), name)).toEqual({ kind: 'write', values: [['firstName', 'Anne'], ['lastName', 'Lee']] });
+    expect(planUpdate(page({ firstName: 'Anne' }), name)).toEqual({ kind: 'already' });
+    expect(planUpdate(page({ firstName: 'Annie' }), name).kind).toBe('needs_you');
+    // Another change of the same group is accepted on the new name.
+    expect(planUpdate(page({ firstName: 'Anne' }), phone, name.to).kind).toBe('write');
+    expect(planUpdate(page({ firstName: 'Anne' }), phone).kind).toBe('needs_you');
+  });
+
+  it('writes the date, the radio and the drop-downs, redrawing the drop-downs', async () => {
+    full();
+    const redrawn: string[] = [];
+    await writeChart(
+      document,
+      [['dateOfBirth', '03/04/1981'], ['birthSex', 'Male'], ['language', 'Spanish; Castilian'], ['race', 'White'], ['ethnicity', 'Declined to Specify']],
+      async () => undefined,
+      (s) => redrawn.push(s),
+    );
+    expect(readChart(document)).toMatchObject({ dateOfBirth: '1981-03-04', birthSex: 'male', language: 'Spanish; Castilian', ethnicity: 'Declined to Specify' });
+    expect(redrawn).toEqual(['#patientDemographicsControl_preferredLanguage', '#patientDemographicsControl_ethnicity']); // race held White already
+  });
+
+  it('never puts Declined to Specify over a race or ethnicity that loaded late', async () => {
+    full();
+    const ethnicity = document.getElementById('patientDemographicsControl_ethnicity') as HTMLSelectElement;
+    ethnicity.add(new Option('Not Hispanic Or Latino', '9', true, true));
+    await writeChart(document, [['ethnicity', 'Declined to Specify']], async () => undefined);
+    expect(readChart(document)!.ethnicity).toBe('Not Hispanic Or Latino');
+  });
+
+  it('offers Declined to Specify only for a blank race or ethnicity that lists it', () => {
+    expect(declinedFills(full())).toEqual([['ethnicity', 'Declined to Specify']]);
+    expect(declinedFills(page({}, ''))).toEqual([]); // no such option in this list
   });
 });

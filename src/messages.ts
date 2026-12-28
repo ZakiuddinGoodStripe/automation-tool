@@ -13,6 +13,26 @@ export type ReadChartRequest = { type: 'READ_CHART' };
 export type SaveChartRequest = { type: 'SAVE_CHART'; values: [ChartKey, string][] };
 export type SaveChartResponse = { ok: boolean; pressed: boolean; error?: string };
 
+/** Background -> Eyefinity tab: the open appointment dialog's Appointment Note; with `set`, set it first. Nothing is saved. */
+export type VisitNoteRequest = { type: 'VISIT_NOTE'; set?: string };
+export type VisitNoteResponse = { ok: true; value: string; maxLength: number } | { ok: false; error: string };
+export const isVisitNoteRequest = (message: unknown): message is VisitNoteRequest => (message as { type?: unknown } | null)?.type === 'VISIT_NOTE';
+
+/** Web app -> background (through webapp-bridge.content.ts): an existing patient's details, read from their chart. */
+export type ReadPatientRequest = { type: 'READ_PATIENT'; patientId: string };
+export interface PatientDetailsRead {
+  birthSex: string | null;
+  phoneType: string | null;
+  referredBy: string | null;
+  language: string | null;
+  preferredContact: string | null;
+}
+export type ReadPatientResponse = { ok: true; details: PatientDetailsRead } | { ok: false; error: string };
+export const isReadPatientRequest = (message: unknown): message is ReadPatientRequest => {
+  const r = message as { type?: unknown; patientId?: unknown } | null;
+  return r?.type === 'READ_PATIENT' && typeof r.patientId === 'string' && /^\d{1,20}$/.test(r.patientId);
+};
+
 export const isReadChartRequest = (message: unknown): message is ReadChartRequest => (message as { type?: unknown } | null)?.type === 'READ_CHART';
 export const isSaveChartRequest = (message: unknown): message is SaveChartRequest => (message as { type?: unknown } | null)?.type === 'SAVE_CHART';
 

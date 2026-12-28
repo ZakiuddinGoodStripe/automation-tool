@@ -8,6 +8,7 @@ import { sleep, useSleeper } from '../src/timing/sleep';
 import { buildRequest, extractContext } from '../src/capture/buildRequest';
 import { planWriteBack } from '../src/capture/planWriteBack';
 import { applyWrites } from '../src/capture/applyWrites';
+import { notify, setNativeValue } from '../src/capture/domEvents';
 import type { CapturedField, FieldRequest } from '../src/capture/types';
 import { prepareExam } from '../src/forms/examRows';
 import { readChart, saveButton, writeChart } from '../src/patientUpdate/chart';
@@ -19,6 +20,8 @@ import {
   isDetectFormRequest,
   isReadChartRequest,
   isSaveChartRequest,
+  isVisitNoteRequest,
+  type VisitNoteResponse,
   type SaveChartResponse,
   isClickNewPatientRequest,
   isFetchAppointmentsRequest,
@@ -162,7 +165,7 @@ export default defineContentScript({
           let pressed = false;
           try {
             await sleep(1500); // the page finishes setting itself up after the patient appears
-            await writeChart(document, message.values, sleep);
+            await writeChart(document, message.values, sleep, refreshWidget);
             // Looked for after typing: the page may only enable Save once something has changed.
             let save = saveButton(document, shown);
             for (let waited = 0; typeof save === 'string' && waited < 10_000; waited += 500) {
@@ -480,6 +483,22 @@ export default defineContentScript({
           sendResponse({ ok: false, error: 'The Add Appointment dialog did not close. Close it yourself without saving, then press Stop this booking again.' } satisfies CloseApptDialogResponse);
         })();
         return true;
+      }
+
+      // The Appointment Note of the open dialog: reads it, or sets it (`set`) and reads it back. Nothing is saved here.
+      if (isVisitNoteRequest(message)) {
+        const boxes = document.querySelectorAll<HTMLTextAreaElement>('#addApptModal textarea#note');
+        const box = apptShown() && boxes.length === 1 ? boxes[0]! : null;
+        if (!box || (message.set !== undefined && (box.disabled || box.readOnly))) {
+          sendResponse({ ok: false, error: 'Could not use the Appointment Note box in Eyefinity.' } satisfies VisitNoteResponse);
+          return undefined;
+        }
+        if (message.set !== undefined) {
+          setNativeValue(box, message.set);
+          notify(box);
+        }
+        sendResponse({ ok: true, value: box.value, maxLength: box.maxLength } satisfies VisitNoteResponse);
+        return undefined;
       }
 
       // Edit Exam: wait for the form, add the Procedure/PQRS rows the fill needs, resolve the provider's name.

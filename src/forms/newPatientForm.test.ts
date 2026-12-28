@@ -209,7 +209,10 @@ describe('toPatientFormValues', () => {
     // A request made before these were asked has none of them: nothing is sent, so the operator picks them.
     const { referredBy: _r, language: _l, race: _x, ethnicity: _e, preferredContact: _p, ...before } = request.patient.details!;
     const none = toPatientFormValues({ ...request, patient: { ...request.patient, details: before } });
-    for (const k of ['referredBy', 'language', 'race', 'ethnicity', 'preferredContact']) expect(none[`newPatient.${k}`]).toBeUndefined();
+    for (const k of ['referredBy', 'language', 'preferredContact']) expect(none[`newPatient.${k}`]).toBeUndefined();
+    // Race and ethnicity are never asked: Declined to Specify, also for a blank answer.
+    const blank = toPatientFormValues({ ...request, patient: { ...request.patient, details: { ...before, race: ' ', ethnicity: '' } } });
+    for (const v2 of [none, blank]) expect([v2['newPatient.race'], v2['newPatient.ethnicity']]).toEqual(['Declined to Specify', 'Declined to Specify']);
     expect(v['newPatient.suffix']).toBe('III');
     expect(toPatientFormValues(request)['newPatient.suffix']).toBe('Jr.');
   });

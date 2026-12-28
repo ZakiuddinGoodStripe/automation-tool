@@ -2,7 +2,8 @@ import { version } from '../package.json';
 import { sendAppointments, signOut, testAppointmentsConnection, TOKEN_KEY, type FetchDeps, type SendDeps } from '../src/api/sendAppointments';
 import { listPendingRequests, markEhrConfirmation, markRequestCancelled, markRequestScheduled } from '../src/api/pendingRequests';
 import { listPatientUpdates, reportPatientUpdate } from '../src/api/patientUpdates';
-import { runPatientUpdates } from '../src/patientUpdate/runPatientUpdates';
+import { runPatientUpdates, type ChartTabDeps } from '../src/patientUpdate/runPatientUpdates';
+import { createPatientReader } from '../src/patientUpdate/readPatient';
 import { fetchExamForm, listExamWriteback, markExamSaved, undoExamSaved } from '../src/api/examWriteback';
 import { fillExam } from '../src/ehrRunner/examWriteback';
 import { forgetExamTab, readExamTabs, setExamTab } from '../src/ehrRunner/examTabs';
@@ -10,7 +11,7 @@ import { patchExamFill, readExamClicks, readExamFills, setExamClick, setExamFill
 import { isSaveDone } from '../src/ehrRunner/examSaveDetect';
 import { EyefinityLimitError, fetchEyefinityLogin } from '../src/api/eyefinityLogin';
 import { loadSettings } from '../src/settings/settingsStore';
-import { createRunner, findEyefinityTab, isEyefinityTab } from '../src/ehrRunner/runner';
+import { chartTabs, createRunner, findEyefinityTab, isEyefinityTab } from '../src/ehrRunner/runner';
 import { runCalendarSync } from '../src/ehrRunner/calendarSync';
 import { readRunState, RUN_LOG_KEY, SYNC_JOB } from '../src/ehrRunner/runState';
 import { EMPTY_CONNECTION, isStuck, keepConnected, refuseSignIn, stuckText, type ConnectionState } from '../src/login/keepConnected';
@@ -25,6 +26,8 @@ import type { FetchAppointmentsResponse } from '../src/messages';
 import {
   isMarkRequestCancelledRequest,
   isReadEhrDayRequest,
+  isReadPatientRequest,
+  type ReadPatientResponse,
   type MarkRequestCancelledResponse,
   type ReadDayResponse,
   type ReadEhrDayResponse,
@@ -137,18 +140,30 @@ const SYNC_ALARM = 'calendar-sync';
 const SYNC_WIDE_ALARM = 'calendar-sync-wide';
 const SYNC_ON_LOAD_QUIET_MS = 2 * 60_000; // no extra sync when the last one worked this recently
 const SYNC_WAIT_MAX_MS = 90_000;
+// A patient's chart in a window of its own, unfocused; never taken for the calendar tab (`chartTabs`).
+const chartDeps: ChartTabDeps = {
+  openTab: async (url) => {
+    const tabId = (await browser.windows.create({ url, type: 'popup', width: 1280, height: 860, focused: false }))!.tabs![0]!.id!;
+    chartTabs.add(tabId);
+    return tabId;
+  },
+  closeTab: async (tabId) => {
+    await browser.tabs.remove(tabId);
+    chartTabs.delete(tabId);
+  },
+  tabUrl: async (tabId) => (await browser.tabs.get(tabId).catch(() => null))?.url,
+  readChart: (tabId) => browser.tabs.sendMessage(tabId, { type: 'READ_CHART' }),
+  sleep: (ms) => new Promise<void>((r) => setTimeout(r, ms)),
+  now: () => Date.now(),
+};
+const readPatient = createPatientReader(chartDeps);
 const writePatients = () =>
   runPatientUpdates({
+    ...chartDeps,
     list: () => listPatientUpdates(sendDeps),
     report: (id, status, note) => reportPatientUpdate(id, status, note, sendDeps),
-    openTab: async (url) => (await browser.windows.create({ url, type: 'popup', width: 1280, height: 860, focused: false }))!.tabs![0]!.id!,
-    closeTab: (tabId) => browser.tabs.remove(tabId),
     reloadTab: (tabId) => browser.tabs.reload(tabId),
-    tabUrl: async (tabId) => (await browser.tabs.get(tabId).catch(() => null))?.url,
-    readChart: (tabId) => browser.tabs.sendMessage(tabId, { type: 'READ_CHART' }),
     save: (tabId, values) => browser.tabs.sendMessage(tabId, { type: 'SAVE_CHART', values }),
-    sleep: (ms) => new Promise<void>((r) => setTimeout(r, ms)),
-    now: () => Date.now(),
   });
 
 /** Queues the writing only when something waits and Eyefinity is open and signed in. */
@@ -518,12 +533,23 @@ export default defineBackground(() => {
       return true;
     }
 
+    if (isReadPatientRequest(message)) {
+      // From the web app: what an existing patient's chart holds. Read-only, in a window of its own that is always closed.
+      (async (): Promise<ReadPatientResponse> => {
+        const tab = await findEyefinityTab();
+        const url = tab ? (await browser.tabs.get(tab.id)).url : undefined;
+        if (!url || new URL(url).pathname.toLowerCase().startsWith('/login')) return { ok: false, error: 'Open Eyefinity in this browser and sign in, then try again.' };
+        return readPatient(message.patientId);
+      })().then(sendResponse, (error) => sendResponse({ ok: false, error: errorMessage(error) }));
+      return true;
+    }
+
     if (isReadEhrDayRequest(message)) {
       // From the web app: a provider's day for the booking clash check. Read-only, and never changes the operator's view:
       // the visits are read by data (an open dialog or another provider on screen does not matter), and the view is never switched.
       (async (): Promise<ReadEhrDayResponse> => {
         try {
-          const tabs = await browser.tabs.query({ url: 'https://pm.eyefinity.com/*' });
+          const tabs = (await browser.tabs.query({ url: 'https://pm.eyefinity.com/*' })).filter((t) => !chartTabs.has(t.id ?? -1));
           const tab = tabs.find((t) => t.active) ?? tabs[0];
           if (!tab?.id) return { ok: false, error: 'Eyefinity is not open in this browser.' };
           const day = (await browser.tabs.sendMessage(tab.id, { type: 'READ_DAY', date: message.date, provider: message.provider, switchProvider: false })) as ReadDayResponse | undefined;

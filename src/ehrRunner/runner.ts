@@ -16,16 +16,20 @@ import type {
   SelectPatientRowResponse,
   SetConfirmationResponse,
   VerifyEhrPatientResponse,
+  VisitNoteResponse,
 } from '../messages';
+import { composeNote, hasBlock, noteBlock, sameNote } from '../appointments/visitNote';
 import { ClaimRefusedError, type SendDeps } from '../api/sendAppointments';
-import { listPendingRequests, markEhrConfirmation, markRequestCancelled, markRequestScheduled } from '../api/pendingRequests';
+import { listPendingRequests, markEhrConfirmation, markRequestCancelled, markRequestScheduled, markVisitNote } from '../api/pendingRequests';
 import { claimRequest, clientId } from '../api/claimRequest';
 import { sendEhrNote } from '../api/ehrNote';
 import { exactRow } from '../patientSearch/pickRow';
 import { dialogSlotProblem } from '../calendar/openSlot';
 import {
+  confirmationDue,
   findMovedAppointment,
   findSavedAppointment,
+  noteBehind,
   patientVisitIds,
   stillBooked,
   taskKind,
@@ -63,6 +67,9 @@ const CANCEL_CHECK_MS = 1500;
 const FORM_SETTLE_STEP_MS = 300;
 const FORM_SETTLE_MAX_MS = 3000;
 const SAVE_READ_WAITS = [1000, 1500, 2000, 2500, 3000, 4000, 5000];
+// How long the opened visit may take to show its note, and how long a blank one is given to fill in.
+const NOTE_LOAD_MS = 5000;
+const BLANK_NOTE_WAIT_MS = 2000;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 const dayLabel = (ymd: string) => {
@@ -76,7 +83,7 @@ export function nextLabel(r: PendingRequest, stage: Stage | undefined): string {
   const kind = taskKind(r);
   if (kind === 'move_in_ehr') return stage?.step === 'filled' ? "Confirm it's moved" : 'Move it in Eyefinity';
   if (kind === 'cancel_in_ehr') return "Confirm it's cancelled";
-  if (kind === 'confirm_in_ehr') return `Set ${toConfirmationLabel(r)} in Eyefinity`;
+  if (kind === 'confirm_in_ehr') return !confirmationDue(r) && noteBehind(r) ? 'Write the note in Eyefinity' : `Set ${toConfirmationLabel(r)} in Eyefinity`;
   if (stage?.step === 'filled') return "Confirm it's saved";
   return stage ? 'Continue' : 'Open slot and fill';
 }
@@ -165,10 +172,13 @@ const sameForm = (a: FormNow, b: FormNow) => a.type === b.type && a.typeValue ==
 /** An Eyefinity tab, counting one still loading its first page (its `url` is empty until then, only `pendingUrl` is set). */
 export const isEyefinityTab = (t: { url?: string; pendingUrl?: string }) => (t.url || t.pendingUrl || '').startsWith('https://pm.eyefinity.com/');
 
-/** The Eyefinity tab the calendar work drives: never a tab opened for an exam fill. */
+/** Windows ChartFill opened on a patient's chart. They can be open while a booking runs. */
+export const chartTabs = new Set<number>();
+
+/** The Eyefinity tab the calendar work drives: never a tab opened for an exam fill or a chart. */
 export async function findEyefinityTab(): Promise<{ id: number; windowId?: number; active: boolean } | null> {
   const examTabIds = Object.values(await readExamTabs());
-  const tabs = (await browser.tabs.query({})).filter((t) => isEyefinityTab(t) && !examTabIds.includes(t.id ?? -1));
+  const tabs = (await browser.tabs.query({})).filter((t) => isEyefinityTab(t) && !examTabIds.includes(t.id ?? -1) && !chartTabs.has(t.id ?? -1));
   const tab = tabs.find((t) => t.active) ?? tabs[0];
   return tab?.id ? { id: tab.id, windowId: tab.windowId, active: Boolean(tab.active) } : null;
 }
@@ -292,12 +302,16 @@ export function createRunner(
    * read worked at all.
    */
   async function pollCalendar<T>(r: PendingRequest, tabId: number, test: (day: Appointment[]) => T | undefined): Promise<{ hit?: T; lastError?: string }> {
+    return pollAfterSave(async () => test(await readDayAfterSave(r, tabId)));
+  }
+
+  async function pollAfterSave<T>(read: () => Promise<T | undefined>): Promise<{ hit?: T; lastError?: string }> {
     let lastError: string | undefined;
     let anyRead = false;
     for (const wait of SAVE_READ_WAITS) {
       await sleep(wait);
       try {
-        const hit = test(await readDayAfterSave(r, tabId));
+        const hit = await read();
         anyRead = true;
         if (hit !== undefined) return { hit };
       } catch (err) {
@@ -829,47 +843,118 @@ export function createRunner(
   }
 
   /**
-   * Staff decided the Confirmation Status after the visit went into Eyefinity (the card arrived and was checked, or was
-   * sent back). Opens that visit by its Eyefinity id, ticks the status, presses Save once, then reads the calendar back.
+   * A visit already in Eyefinity is behind: staff decided its Confirmation Status after it went in (the card arrived and was
+   * checked, or was sent back), or the Follow up note changed. Opens that visit by its Eyefinity id, does whichever is due,
+   * presses Save once, then reads the visit back.
    */
   async function confirmTask(r: PendingRequest) {
     const label = toConfirmationLabel(r);
     const want = label === 'Confirmed';
     const again = nextLabel(r, undefined);
+    const confirmDue = confirmationDue(r);
+    const noteDue = noteBehind(r);
+    if (!confirmDue && !noteDue) return;
+    const note = r.verificationNote ?? '';
     await step(r.id, 'Reading the page…');
     const tabId = await eyefinityTabId();
     const visitNow = async () => (await readDay(r, tabId)).find((a) => a.appointmentId === r.externalAppointmentId);
     const report = async () => {
       await step(r.id, 'Marking it done…');
-      await markEhrConfirmation(r.id, want ? 'confirmed' : 'not_confirmed', deps);
+      if (confirmDue) await markEhrConfirmation(r.id, want ? 'confirmed' : 'not_confirmed', deps);
+      if (noteDue) await markVisitNote(r.id, note, deps);
     };
+    const gone = () => stop('error', `This visit is not on ${slotText(r.appointment)} in Eyefinity any more. Check it there.`);
     const visit = await visitNow();
-    if (!visit) throw stop('error', `This visit is not on ${slotText(r.appointment)} in Eyefinity any more. Check it there.`);
-    if (visit.confirmed === want) return await report(); // already so (set by hand, or a lost reply)
+    if (!visit) throw gone();
+    const setRadio = confirmDue && visit.confirmed !== want; // already so: set by hand, or a lost reply
+    // The note as the calendar has it now; nothing to type when it already says what it should.
+    let held = '';
+    let writeNote = false;
+    if (noteDue) {
+      const found = await findVisit(r, tabId, visit.appointmentId);
+      if (!found) throw gone();
+      held = found.note ?? '';
+      writeNote = !sameNote(composeNote(held, r.noteInEhr, note), held);
+    }
+    if (!setRadio && !writeNote) return await report();
     await step(r.id, 'Opening the visit…');
     const opened = (await browser.tabs.sendMessage(tabId, { type: 'OPEN_VISIT', appointmentId: visit.appointmentId })) as OpenVisitResponse;
     if (!opened.ok) throw stop('error', opened.error);
-    // The dialog must be this visit's: same provider, day and time.
-    const slot = (await browser.tabs.sendMessage(tabId, { type: 'READ_APPT_SLOT' })) as ReadApptSlotResponse;
-    const problem = dialogSlotProblem(slot, r.appointment);
-    if (problem) throw stop('error', problem);
-    await step(r.id, `Setting ${label}…`);
-    const conf = (await browser.tabs.sendMessage(tabId, { type: 'SET_CONFIRMATION', label })) as SetConfirmationResponse;
-    if (!conf.ok) throw stop('error', `${conf.error} Then click Save in Eyefinity and press ${again}.`);
-    await step(r.id, 'Saving in Eyefinity…');
-    const saved = (await browser.tabs.sendMessage(tabId, { type: 'PRESS_SAVE', form: 'appointment' })) as PressSaveResponse;
-    if (!saved.ok && (!saved.pressed || saved.blocked)) throw stop('error', `${saved.error} Then press ${again}.`);
-    const { hit, lastError } = await pollCalendar(r, tabId, (day) => {
-      const after = day.find((a) => a.appointmentId === r.externalAppointmentId);
-      // An event that does not carry the flag cannot be read back: the closed dialog after Save is the answer then.
-      return after && (after.confirmed === want || after.confirmed === undefined) ? true : undefined;
-    });
-    if (hit) {
-      await closeLeftoverDialog(tabId);
-      return await report();
+    let pressed = false;
+    try {
+      // The dialog must be this visit's: same provider, day and time.
+      const slot = (await browser.tabs.sendMessage(tabId, { type: 'READ_APPT_SLOT' })) as ReadApptSlotResponse;
+      const problem = dialogSlotProblem(slot, r.appointment);
+      if (problem) throw stop('error', problem);
+      const text = writeNote ? await noteToType(r, tabId, held, note, again) : '';
+      if (setRadio) {
+        await step(r.id, `Setting ${label}…`);
+        const conf = (await browser.tabs.sendMessage(tabId, { type: 'SET_CONFIRMATION', label })) as SetConfirmationResponse;
+        if (!conf.ok) throw stop('error', writeNote ? `${conf.error} Nothing was saved. Then press ${again}.` : `${conf.error} Then click Save in Eyefinity and press ${again}.`);
+      }
+      if (writeNote) {
+        await step(r.id, 'Writing the note…');
+        const set = (await browser.tabs.sendMessage(tabId, { type: 'VISIT_NOTE', set: text })) as VisitNoteResponse | undefined;
+        if (!set?.ok || !sameNote(set.value, text)) throw stop('error', `Eyefinity did not take the note. Nothing was saved. Press ${again}.`);
+      }
+      await step(r.id, 'Saving in Eyefinity…');
+      const saved = (await browser.tabs.sendMessage(tabId, { type: 'PRESS_SAVE', form: 'appointment' })) as PressSaveResponse;
+      pressed = saved.ok || saved.pressed;
+      if (!saved.ok && (!saved.pressed || saved.blocked)) throw stop('error', `${saved.error} Then press ${again}.`);
+      const radioTaken = (day: Appointment[]) => {
+        const after = day.find((a) => a.appointmentId === r.externalAppointmentId);
+        // An event that does not carry the flag cannot be read back: the closed dialog after Save is the answer then.
+        return after && (after.confirmed === want || after.confirmed === undefined) ? true : undefined;
+      };
+      const block = noteBlock(note);
+      const { hit, lastError } = writeNote
+        ? await pollAfterSave(async () => {
+            if (setRadio && !radioTaken(await readDayAfterSave(r, tabId))) return undefined;
+            const after = await findVisit(r, tabId, visit.appointmentId);
+            const there = after?.note ?? '';
+            return after && (block ? hasBlock(there, block) : !hasBlock(there, noteBlock(r.noteInEhr))) ? true : undefined;
+          })
+        : await pollCalendar(r, tabId, radioTaken);
+      if (hit) {
+        await closeLeftoverDialog(tabId);
+        return await report();
+      }
+      if (!saved.ok) throw stop('error', `${saved.error} Then press ${again}.`);
+      throw stop('info', `Saved, but Eyefinity does not show ${writeNote ? 'the note' : label} yet. Press ${again} in a moment.${lastError ? ` The last calendar read failed: ${lastError}` : ''}`);
+    } catch (err) {
+      // With a note typed or about to be: nothing half-done stays open. After Save, the dialog is left for a person.
+      if (writeNote && !pressed) await closeLeftoverDialog(tabId);
+      throw err;
     }
-    if (!saved.ok) throw stop('error', `${saved.error} Then press ${again}.`);
-    throw stop('info', `Saved, but Eyefinity does not show ${label} yet. Press ${again} in a moment.${lastError ? ` The last calendar read failed: ${lastError}` : ''}`);
+  }
+
+  /**
+   * The whole Appointment Note to type into the open dialog. The dialog loads the visit's details just after it opens, so it
+   * must first show the note the calendar holds: nothing is ever written over a note that had not loaded.
+   */
+  async function noteToType(r: PendingRequest, tabId: number, held: string, note: string, again: string): Promise<string> {
+    await step(r.id, 'Reading the note…');
+    const read = async () => {
+      const box = (await browser.tabs.sendMessage(tabId, { type: 'VISIT_NOTE' })) as VisitNoteResponse | undefined;
+      if (!box) throw stop('error', `Reload the Eyefinity page (F5), then press ${again}. Nothing was saved.`);
+      if (!box.ok) throw stop('error', `${box.error} Nothing was saved.`);
+      return box;
+    };
+    // A blank box proves nothing about having loaded: give a note the calendar does not have the time to show up.
+    if (!held) await sleep(BLANK_NOTE_WAIT_MS);
+    let box = await read();
+    for (let waited = 0; !sameNote(box.value, held) && waited < NOTE_LOAD_MS; waited += FORM_SETTLE_STEP_MS) {
+      await sleep(FORM_SETTLE_STEP_MS);
+      box = await read();
+    }
+    if (!sameNote(box.value, held)) {
+      throw stop('error', `The Appointment Note in the open visit is not the one on the calendar, so nothing was written. Check the visit in Eyefinity, then press ${again}.`);
+    }
+    const text = composeNote(box.value, r.noteInEhr, note);
+    if (box.maxLength > 0 && text.length > box.maxLength) {
+      throw stop('error', `Eyefinity takes ${box.maxLength} characters in the Appointment Note and this would be ${text.length}. Nothing was saved. Shorten the note, then press ${again}.`);
+    }
+    return text;
   }
 
   /**
@@ -1025,6 +1110,11 @@ export function createRunner(
     }
   }
 
+  async function queueNote(id: string) {
+    const r = (await listPendingRequests(deps)).find((x) => x.id === id);
+    if (r && taskKind(r) === 'confirm_in_ehr' && noteBehind(r) && !state.queue.includes(id)) await save({ queue: [...state.queue, id] });
+  }
+
   /** Runs one request's task; true when it is done in Eyefinity and reported. */
   async function runTask(id: string): Promise<boolean> {
     await setNote(id, null);
@@ -1052,6 +1142,9 @@ export function createRunner(
       delete reports[id];
       await save({ reports });
       await setRetry(id, null);
+      // A note typed on Follow up while this was being booked: the visit is there now, so it is written next. The note task
+      // is another kind, so this happens once per finished booking and cannot loop.
+      if (kind === 'approved' || kind === 'move_in_ehr') await queueNote(id).catch((err) => console.warn('ChartFill: could not look for a note to write', err));
       return true;
     } catch (err) {
       const text = err instanceof Stop ? err.note.text : friendly(err);

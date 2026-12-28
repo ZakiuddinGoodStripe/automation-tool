@@ -6,7 +6,8 @@ const PATH = '/api/patient-updates';
 /** The changed patient details still waiting to be written into Eyefinity. */
 export async function listPatientUpdates(deps: SendDeps): Promise<PatientUpdate[]> {
   const target = await prepare(deps);
-  const res = await call(target, PATH, deps, { method: 'GET' });
+  // `fields=all`: without it the service leaves out all but phone, email and address.
+  const res = await call(target, `${PATH}?fields=all`, deps, { method: 'GET' });
   await rejectToken(res, deps);
   if (!res.ok) throw new SendAppointmentsError(`Could not read the patient changes (HTTP ${res.status}).`);
   const body = (await res.json()) as { updates?: (PatientUpdate & { status?: string })[] };

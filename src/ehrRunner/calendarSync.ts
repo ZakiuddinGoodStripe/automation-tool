@@ -3,7 +3,7 @@ import { buildExport, clinicDayKey, type AppointmentExport } from '../appointmen
 import type { Settings } from '../settings/settings';
 
 export const DAYS_AHEAD = 6; // today and the next six days
-export const WIDE_DAYS_AHEAD = 60; // the hourly sync: today and the next 60 days (the server accepts up to 62)
+export const WIDE_DAYS_AHEAD = 90; // the hourly sync: today and the next 90 days (the server accepts up to 92)
 
 /** What a sync turn did. `skipped` is not a failure: nothing was read or sent, and the next turn tries again. */
 export type SyncOutcome = { kind: 'sent'; refused?: number } | { kind: 'skipped'; reason: string } | { kind: 'failed'; text: string; transient?: boolean };
@@ -28,7 +28,7 @@ const pageGone = (err: unknown) => /Receiving end does not exist|message channel
  * Reads today and the next six days from the open Eyefinity calendar and sends them to the server (which updates a visit
  * it already has). Runs as a job in the runner's queue, so it never overlaps a booking task. The read is a plain data
  * fetch, so an open booking dialog does not matter (nothing on the screen is touched). It never sends a partial read: the server would take the missing days for cancellations.
- * `daysAhead`: 6 for the 5-minute sync, 60 for the hourly one (a plain data read either way: it never switches the calendar the operator sees).
+ * `daysAhead`: 6 for the 5-minute sync, 90 for the hourly one (a plain data read either way: it never switches the calendar the operator sees).
  * `watching`: the runner is waiting on an open new-patient form.
  */
 export async function runCalendarSync(deps: CalendarSyncDeps, watching: boolean, daysAhead = DAYS_AHEAD): Promise<SyncOutcome> {

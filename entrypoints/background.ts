@@ -280,7 +280,7 @@ export default defineBackground(() => {
   // Keeps the server's copy of the Eyefinity calendar current: every 5 minutes, as a job in the runner's queue.
   // Creating an alarm with the same name replaces it, so this is safe on every start.
   browser.alarms.create(SYNC_ALARM, { periodInMinutes: 5, delayInMinutes: 1 });
-  // Hourly, the next 60 days too (a plain data read: it never changes what the operator sees in Eyefinity).
+  // Hourly, the next 90 days too (a plain data read: it never changes what the operator sees in Eyefinity).
   browser.alarms.create(SYNC_WIDE_ALARM, { periodInMinutes: 60, delayInMinutes: 3 });
   browser.alarms.onAlarm.addListener((alarm) => {
     if (alarm.name === SYNC_ALARM) void runner.enqueueSync();

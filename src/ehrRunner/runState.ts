@@ -17,7 +17,7 @@ export type RunState = {
   watching: { id: string; tabId: number; until: number } | null;
   /** The last automatic calendar sync that sent or failed (a skipped turn leaves it as it was). */
   lastSync: { at: number; ok: boolean; text?: string } | null;
-  /** The last hourly (60-day) sync that sent or failed, kept apart so the next 5-minute one does not hide it. */
+  /** The last hourly (90-day) sync that sent or failed, kept apart so the next 5-minute one does not hide it. */
   lastWideSync?: { at: number; ok: boolean; text?: string } | null;
   /** Why the last sync turn was skipped (a booking in progress, Eyefinity not open…); null once a turn sends or fails. */
   syncWait: string | null;
@@ -31,7 +31,7 @@ export const EMPTY_RUN_STATE: RunState = { queue: [], busy: null, notes: {}, rep
 export const SYNC_JOB = 'calendar-sync';
 /** Writing changed patient details into their charts: a turn in the same queue, so it never overlaps a booking. */
 export const PATIENT_JOB = 'patient-updates';
-/** The hourly sync of the next 60 days: the same job in the queue under its own id, silent in the UI's sync status. */
+/** The hourly sync of the next 90 days: the same job in the queue under its own id, silent in the UI's sync status. */
 export const SYNC_WIDE_JOB = 'calendar-sync-wide';
 export const isSyncJob = (id: string | null | undefined) => id === SYNC_JOB || id === SYNC_WIDE_JOB;
 

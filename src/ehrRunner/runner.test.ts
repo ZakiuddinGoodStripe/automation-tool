@@ -1649,14 +1649,14 @@ describe('runner wide sync job and server notes', () => {
   });
   afterEach(() => vi.unstubAllGlobals());
 
-  it('enqueueSync(true) runs the sync with 60 days ahead, the plain one with 6, and neither shows as a task', async () => {
+  it('enqueueSync(true) runs the sync with 90 days ahead, the plain one with 6, and neither shows as a task', async () => {
     const calls: unknown[][] = [];
     const runner = createRunner({} as SendDeps, async (...a) => (calls.push(a), { kind: 'sent' }));
     await runner.enqueueSync();
     await settle();
     await runner.enqueueSync(true);
     await settle();
-    expect(calls).toEqual([[false, 6], [false, 60]]);
+    expect(calls).toEqual([[false, 6], [false, 90]]);
     expect(await runner.status(SYNC_WIDE_JOB)).toEqual({ state: 'none' });
   });
 

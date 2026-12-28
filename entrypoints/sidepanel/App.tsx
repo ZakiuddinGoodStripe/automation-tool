@@ -108,7 +108,7 @@ function ConnectionLine({ conn, sync: { lastSync: sync, lastWideSync: wide, sync
       {!syncing && sync?.ok && !sync.text && <span className="sync">Calendar synced {clock(sync.at)}</span>}
       {!syncing && sync?.ok && sync.text && <span className="state warn"><Icon name="alert" size={15} />Calendar synced {clock(sync.at)}, but {sync.text}</span>}
       {!syncing && sync && !sync.ok && <span className="state warn"><Icon name="alert" size={15} />Calendar not synced · {clock(sync.at)}{sync.text ? `. ${sync.text}` : ''}</span>}
-      {!syncing && wide && (!wide.ok || wide.text) && <span className="state warn"><Icon name="alert" size={15} />{wide.ok ? 'Next 60 days synced' : 'Next 60 days not synced'} · {clock(wide.at)}{wide.text ? `. ${wide.text}` : ''}</span>}
+      {!syncing && wide && (!wide.ok || wide.text) && <span className="state warn"><Icon name="alert" size={15} />{wide.ok ? 'Next 90 days synced' : 'Next 90 days not synced'} · {clock(wide.at)}{wide.text ? `. ${wide.text}` : ''}</span>}
       {!syncing && !sync && !problem && <span className="sync">Calendar not synced yet{syncWait ? ` · ${syncWait}` : ''}</span>}
       <button className="sync-now" disabled={syncing} aria-label="Sync the calendar now" title="Sync the calendar now" onClick={() => void browser.runtime.sendMessage({ type: 'SYNC_CALENDAR_NOW' }).catch(() => undefined)}>
         <Icon name="refresh" size={15} />
